@@ -350,8 +350,8 @@ export const JarvisAssistant: React.FC = () => {
                             className="w-full px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-xl text-zinc-200 text-xs focus:outline-none focus:border-amber-400"
                           >
                             <option value="">Auto-Optimized Natural Voice (Recommended)</option>
-                            {voices.map((v) => (
-                              <option key={v.voiceURI} value={v.voiceURI}>
+                            {voices.map((v, idx) => (
+                              <option key={`${v.voiceURI}___${v.lang}___${idx}`} value={v.voiceURI}>
                                 {v.name} ({v.lang}) {v.isNatural ? '★ Natural' : ''}
                               </option>
                             ))}

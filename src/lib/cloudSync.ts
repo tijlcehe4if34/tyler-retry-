@@ -1,6 +1,8 @@
 import {
   User,
-  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
   signOut as firebaseSignOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -11,14 +13,18 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { AppState } from '../types';
+
+export const DEFAULT_USER_EMAIL = 'vanherpentijl@gmail.com';
+export const DEFAULT_USER_PASSWORD = 'tijlroze01';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
 
 interface CloudSyncCallbacks {
   onRemoteStateReceived: (remoteState: AppState) => void;
   onSyncStatusChange: (status: SyncStatus, lastSyncTime?: Date) => void;
+  onAuthUserChanged?: (user: User | null) => void;
 }
 
 class CloudSyncEngine {
@@ -40,6 +46,7 @@ class CloudSyncEngine {
         this.stopSync();
         this.callbacks?.onSyncStatusChange('idle');
       }
+      this.callbacks?.onAuthUserChanged?.(user);
     });
   }
 
@@ -47,8 +54,10 @@ class CloudSyncEngine {
     this.callbacks = callbacks;
     if (this.currentUser) {
       callbacks.onSyncStatusChange('synced', new Date());
+      callbacks.onAuthUserChanged?.(this.currentUser);
     } else {
       callbacks.onSyncStatusChange('idle');
+      callbacks.onAuthUserChanged?.(null);
     }
   }
 
@@ -56,34 +65,109 @@ class CloudSyncEngine {
     return this.currentUser;
   }
 
-  public async signInWithGoogle(): Promise<User> {
+  /**
+   * Sign in with Email and Password.
+   * Defaults to Tyler's requested credentials:
+   * email: vanherpentijl@gmail.com
+   * password: tijlroze01
+   * If the user doesn't exist yet in Firebase Auth, automatically creates the account.
+   */
+  public async signInWithEmailPassword(
+    email: string = DEFAULT_USER_EMAIL,
+    password: string = DEFAULT_USER_PASSWORD
+  ): Promise<User> {
+    const trimmedEmail = email.trim();
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithEmailAndPassword(auth, trimmedEmail, password);
       this.currentUser = result.user;
       this.initUserSync(result.user.uid);
       this.callbacks?.onSyncStatusChange('synced', new Date());
       return result.user;
     } catch (error: unknown) {
       const err = error as { code?: string; message?: string };
-      console.error('Google Sign In error:', error);
-      if (err.code === 'auth/popup-blocked') {
-        const customErr = new Error('Google sign-in popup was blocked by browser. Please allow popups for this site, or open the app in a new tab.');
-        (customErr as any).code = 'auth/popup-blocked';
-        throw customErr;
-      } else if (err.code === 'auth/popup-closed-by-user') {
-        const customErr = new Error('Sign-in cancelled by user.');
-        (customErr as any).code = 'auth/popup-closed-by-user';
-        throw customErr;
-      } else if (err.code === 'auth/cancelled-popup-request') {
-        const customErr = new Error('Previous sign-in request cancelled.');
-        (customErr as any).code = 'auth/cancelled-popup-request';
-        throw customErr;
-      } else if (err.code === 'auth/unauthorized-domain') {
-        const customErr = new Error(`Domain "${typeof window !== 'undefined' ? window.location.hostname : 'this domain'}" is not authorized in Firebase Console.`);
-        (customErr as any).code = 'auth/unauthorized-domain';
-        throw customErr;
+      console.warn('Sign-in attempt notice:', err.code, err.message);
+
+      // Auto-register if user account does not exist yet
+      if (
+        err.code === 'auth/user-not-found' ||
+        err.code === 'auth/invalid-credential' ||
+        err.code === 'auth/invalid-login-credentials'
+      ) {
+        try {
+          const createResult = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+          if (createResult.user) {
+            try {
+              await updateProfile(createResult.user, {
+                displayName: 'Tyler van Herpen',
+              });
+            } catch {}
+          }
+          this.currentUser = createResult.user;
+          this.initUserSync(createResult.user.uid);
+          this.callbacks?.onSyncStatusChange('synced', new Date());
+          return createResult.user;
+        } catch (createErr: unknown) {
+          const cErr = createErr as { code?: string; message?: string };
+          console.error('Account creation error:', cErr.code, cErr.message);
+          if (cErr.code === 'auth/operation-not-allowed') {
+            const opErr = new Error(
+              'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+            );
+            (opErr as any).code = 'auth/operation-not-allowed';
+            throw opErr;
+          }
+          if (cErr.code === 'auth/email-already-in-use') {
+            const pwdErr = new Error('Invalid password for ' + trimmedEmail + '.');
+            (pwdErr as any).code = 'auth/wrong-password';
+            throw pwdErr;
+          }
+          throw createErr;
+        }
+      }
+
+      if (err.code === 'auth/operation-not-allowed') {
+        const opErr = new Error(
+          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+        );
+        (opErr as any).code = 'auth/operation-not-allowed';
+        throw opErr;
+      }
+      if (err.code === 'auth/wrong-password') {
+        const pwdErr = new Error('Incorrect password entered.');
+        (pwdErr as any).code = 'auth/wrong-password';
+        throw pwdErr;
       }
       throw error;
+    }
+  }
+
+  public async signUpWithEmailPassword(
+    email: string,
+    password: string,
+    displayName?: string
+  ): Promise<User> {
+    const trimmedEmail = email.trim();
+    try {
+      const createResult = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+      if (createResult.user && displayName) {
+        try {
+          await updateProfile(createResult.user, { displayName });
+        } catch {}
+      }
+      this.currentUser = createResult.user;
+      this.initUserSync(createResult.user.uid);
+      this.callbacks?.onSyncStatusChange('synced', new Date());
+      return createResult.user;
+    } catch (createErr: unknown) {
+      const cErr = createErr as { code?: string; message?: string };
+      if (cErr.code === 'auth/operation-not-allowed') {
+        const opErr = new Error(
+          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+        );
+        (opErr as any).code = 'auth/operation-not-allowed';
+        throw opErr;
+      }
+      throw createErr;
     }
   }
 
@@ -177,6 +261,21 @@ class CloudSyncEngine {
     this.saveDebounceTimer = setTimeout(() => {
       this.flushPendingSave();
     }, 600); // 600ms debounce ensures smooth typing
+  }
+
+  /**
+   * Immediate synchronous/forced write to Firestore for high-priority actions like adding events.
+   */
+  public async saveImmediate(state: AppState): Promise<void> {
+    if (!this.currentUser && !auth.currentUser) return;
+
+    if (this.saveDebounceTimer) {
+      clearTimeout(this.saveDebounceTimer);
+      this.saveDebounceTimer = null;
+    }
+    this.pendingStateToSave = state;
+    this.callbacks?.onSyncStatusChange('syncing');
+    return this.flushPendingSave();
   }
 
   public async flushPendingSave(): Promise<void> {

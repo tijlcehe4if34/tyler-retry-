@@ -20,7 +20,10 @@ import {
   Waves,
   Feather,
   Music,
+  ArrowRight,
+  Layers,
 } from 'lucide-react';
+import { formatSecondsToHMS, formatMinutes } from '../lib/dateUtils';
 
 export const FocusModeTheater: React.FC = () => {
   const {
@@ -35,6 +38,10 @@ export const FocusModeTheater: React.FC = () => {
     setStudySubjectId,
     setStudySessionNotes,
     finishStudySessionEarly,
+    skipToNextBlock,
+    setCurrentBlockIndex,
+    setSessionMode,
+    applySplitPreset,
   } = useApp();
 
   const [isSubjectDropdownOpen, setIsSubjectDropdownOpen] = useState(false);
@@ -93,12 +100,18 @@ export const FocusModeTheater: React.FC = () => {
     sound.setAmbientVolume(vol);
   };
 
-  // Format MM:SS
-  const displayMinutes = Math.floor(studyTimer.secondsRemaining / 60);
-  const displaySeconds = studyTimer.secondsRemaining % 60;
-  const timeFormatted = `${String(displayMinutes).padStart(2, '0')}:${String(
-    displaySeconds
-  ).padStart(2, '0')}`;
+  // Format Time (HH:MM:SS if >= 1 hour, else MM:SS)
+  const timeFormatted =
+    studyTimer.secondsRemaining >= 3600
+      ? formatSecondsToHMS(studyTimer.secondsRemaining)
+      : `${String(Math.floor(studyTimer.secondsRemaining / 60)).padStart(2, '0')}:${String(
+          studyTimer.secondsRemaining % 60
+        ).padStart(2, '0')}`;
+
+  // Active block info if in split session mode
+  const isSplitMode = studyTimer.sessionMode === 'split';
+  const blocks = studyTimer.blocks || [];
+  const currentBlock = blocks[studyTimer.currentBlockIndex] || blocks[0];
 
   // Progress calculations
   const progressPercent =
@@ -344,7 +357,48 @@ export const FocusModeTheater: React.FC = () => {
         )}
 
         {/* CENTERPIECE FOCUS COCKPIT */}
-        <div className="relative z-20 flex flex-col items-center justify-center my-auto py-6 sm:py-8 max-w-xl w-full mx-auto text-center space-y-6 sm:space-y-8">
+        <div className="relative z-20 flex flex-col items-center justify-center my-auto py-4 sm:py-6 max-w-xl w-full mx-auto text-center space-y-5 sm:space-y-6">
+          {/* Split Session Marathon Indicator (When in Split Mode) */}
+          {isSplitMode && (
+            <div className="w-full max-w-md bg-zinc-900/90 border border-zinc-800 p-3 rounded-2xl space-y-2 shadow-xl backdrop-blur-md">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-indigo-300 flex items-center gap-1.5 uppercase tracking-wider text-[11px]">
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Block {studyTimer.currentBlockIndex + 1} of {blocks.length}</span>
+                </span>
+                <span className="font-mono text-zinc-400 text-[11px]">
+                  Total Left: <strong className="text-emerald-400">{formatSecondsToHMS(studyTimer.totalSessionSecondsRemaining)}</strong>
+                </span>
+              </div>
+
+              {/* Mini Block Progress Bar */}
+              <div className="flex items-center gap-1.5">
+                {blocks.map((b, idx) => {
+                  const sub = state.subjects.find((s) => s.id === b.subjectId);
+                  const isCurrent = idx === studyTimer.currentBlockIndex;
+                  const isPast = idx < studyTimer.currentBlockIndex;
+
+                  return (
+                    <button
+                      key={b.id || idx}
+                      onClick={() => setCurrentBlockIndex(idx)}
+                      className={`flex-1 py-1 px-1.5 rounded-lg text-[10px] font-mono font-bold truncate transition-all cursor-pointer border ${
+                        isCurrent
+                          ? 'bg-indigo-600 text-white border-indigo-400 shadow-sm'
+                          : isPast
+                          ? 'bg-zinc-800/60 text-zinc-500 border-zinc-800 line-through'
+                          : 'bg-zinc-950/60 text-zinc-400 border-zinc-800/80 hover:text-white'
+                      }`}
+                      title={`${sub?.name || 'Subject'}: ${formatMinutes(b.durationMinutes)}`}
+                    >
+                      {sub?.name?.split(' ')[0] || `B${idx + 1}`} ({formatMinutes(b.durationMinutes)})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Circular Countdown Gauge */}
           <div className="relative w-72 h-72 sm:w-80 sm:h-80 md:w-96 md:h-96 flex flex-col items-center justify-center">
             {/* SVG Ring */}
@@ -377,7 +431,7 @@ export const FocusModeTheater: React.FC = () => {
                 key={timeFormatted}
                 initial={{ opacity: 0.9, y: -2 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="text-6xl sm:text-7xl md:text-8xl font-black font-mono tracking-tighter text-white drop-shadow-[0_0_35px_rgba(255,255,255,0.2)]"
+                className="text-5xl sm:text-7xl md:text-8xl font-black font-mono tracking-tighter text-white drop-shadow-[0_0_35px_rgba(255,255,255,0.2)]"
               >
                 {timeFormatted}
               </motion.span>
@@ -388,17 +442,17 @@ export const FocusModeTheater: React.FC = () => {
             </div>
           </div>
 
-          {/* MAIN TACTILE CONTROLS (Big, easy-to-press buttons) */}
-          <div className="flex items-center justify-center gap-4 sm:gap-6">
+          {/* MAIN TACTILE CONTROLS */}
+          <div className="flex items-center justify-center gap-3 sm:gap-5 flex-wrap">
             {/* Reset Button */}
             <motion.button
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.92 }}
               onClick={resetStudyTimer}
-              className="p-4 rounded-3xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white transition-all shadow-xl"
+              className="p-3.5 sm:p-4 rounded-3xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white transition-all shadow-xl cursor-pointer"
               title="Reset Timer"
             >
-              <RotateCcw className="w-6 h-6" />
+              <RotateCcw className="w-5 h-5 sm:w-6 sm:h-6" />
             </motion.button>
 
             {/* Play / Pause Giant Action Button */}
@@ -412,7 +466,7 @@ export const FocusModeTheater: React.FC = () => {
                   startStudyTimer();
                 }
               }}
-              className="px-10 py-5 rounded-3xl font-black text-lg tracking-wider uppercase flex items-center gap-3 transition-all shadow-2xl cursor-pointer"
+              className="px-8 sm:px-10 py-4 sm:py-5 rounded-3xl font-black text-base sm:text-lg tracking-wider uppercase flex items-center gap-3 transition-all shadow-2xl cursor-pointer"
               style={{
                 backgroundColor: studyTimer.isActive ? '#e11d48' : selectedSubject.color || '#4f46e5',
                 boxShadow: `0 0 35px ${
@@ -422,52 +476,90 @@ export const FocusModeTheater: React.FC = () => {
             >
               {studyTimer.isActive ? (
                 <>
-                  <Pause className="w-7 h-7 fill-white" />
+                  <Pause className="w-6 h-6 sm:w-7 sm:h-7 fill-white" />
                   <span>PAUSE</span>
                 </>
               ) : (
                 <>
-                  <Play className="w-7 h-7 fill-white ml-0.5" />
+                  <Play className="w-6 h-6 sm:w-7 sm:h-7 fill-white ml-0.5" />
                   <span>START FOCUS</span>
                 </>
               )}
             </motion.button>
+
+            {/* Next Block Skip Button (Split Mode) */}
+            {isSplitMode && studyTimer.isActive && (
+              <motion.button
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.92 }}
+                onClick={skipToNextBlock}
+                className="px-4 py-3.5 sm:py-4 rounded-3xl bg-indigo-950/70 hover:bg-indigo-900/90 border border-indigo-500/50 text-indigo-300 font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all shadow-xl cursor-pointer"
+                title="Claim Block XP & Advance to Next Subject"
+              >
+                <span>Next</span>
+                <ArrowRight className="w-4 h-4" />
+              </motion.button>
+            )}
 
             {/* Finish Early Button */}
             <motion.button
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.92 }}
               onClick={finishStudySessionEarly}
-              className="p-4 rounded-3xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 text-emerald-400 transition-all shadow-xl"
+              className="p-3.5 sm:p-4 rounded-3xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 text-emerald-400 transition-all shadow-xl cursor-pointer"
               title="Finish Early & Claim XP"
             >
-              <CheckCircle2 className="w-6 h-6" />
+              <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6" />
             </motion.button>
           </div>
 
-          {/* Quick Preset Selector Buttons */}
-          <div className="flex items-center justify-center gap-2 flex-wrap pt-2">
-            {[15, 25, 45, 60, 90].map((mins) => {
-              const isCurrentPreset =
-                !studyTimer.isCustomMode && studyTimer.presetMinutes === mins;
-              return (
-                <button
-                  key={mins}
-                  onClick={() => {
-                    sound.playClick();
-                    setStudyTimerDuration(mins);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold font-mono transition-all ${
-                    isCurrentPreset
-                      ? 'bg-zinc-100 text-zinc-950 shadow-md font-extrabold'
-                      : 'bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
-                  }`}
-                >
-                  {mins}m
-                </button>
-              );
-            })}
-          </div>
+          {/* Quick Presets or Mode switcher */}
+          {!isSplitMode ? (
+            <div className="flex items-center justify-center gap-2 flex-wrap pt-2">
+              {[15, 25, 45, 60, 90].map((mins) => {
+                const isCurrentPreset =
+                  !studyTimer.isCustomMode && studyTimer.presetMinutes === mins;
+                return (
+                  <button
+                    key={mins}
+                    onClick={() => {
+                      sound.playClick();
+                      setStudyTimerDuration(mins);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold font-mono transition-all ${
+                      isCurrentPreset
+                        ? 'bg-zinc-100 text-zinc-950 shadow-md font-extrabold'
+                        : 'bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
+                    }`}
+                  >
+                    {mins}m
+                  </button>
+                );
+              })}
+
+              <button
+                onClick={() => setSessionMode('split')}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 transition-colors"
+              >
+                ⚡ Switch to Split Marathon
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-center gap-2 flex-wrap pt-2">
+              <button
+                onClick={() => applySplitPreset('tyler_6h')}
+                className="px-3 py-1 rounded-xl text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 text-indigo-300 border border-indigo-500/30"
+              >
+                ⚡ 6h Split (3h Design + 2h Math)
+              </button>
+              <button
+                onClick={() => setSessionMode('single')}
+                className="px-3 py-1 rounded-xl text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border border-zinc-800"
+              >
+                Back to Single Timer
+              </button>
+            </div>
+          )}
         </div>
 
         {/* BOTTOM DOCK: Notes Scratchpad & Shortcut Indicators */}

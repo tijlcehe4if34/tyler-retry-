@@ -9,6 +9,7 @@ import {
   ReminderItem,
   RewardItem,
   StudySession,
+  StudyBlock,
   GamingSession,
   Subject,
   Task,
@@ -33,13 +34,14 @@ import {
   getInitialState,
   DEFAULT_ACHIEVEMENTS,
 } from '../lib/storage';
-import { getTodayString, addDays } from '../lib/dateUtils';
+import { getTodayString, addDays, formatMinutes } from '../lib/dateUtils';
 import { sound } from '../lib/sound';
 import { fireConfetti, fireSuperConfetti } from '../lib/confetti';
 import { speechEngine, VoiceOption } from '../lib/speechEngine';
 import { notificationManager, NotificationPermissionState } from '../lib/notificationManager';
-import { cloudSync, SyncStatus } from '../lib/cloudSync';
-import { User } from 'firebase/auth';
+import { cloudSync, SyncStatus, DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD } from '../lib/cloudSync';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 
 export interface StudyTimerState {
   isActive: boolean;
@@ -50,6 +52,14 @@ export interface StudyTimerState {
   presetMinutes: number;
   isCustomMode: boolean;
   customMinutesInput: number;
+
+  // Multi-block & Split Marathon Session
+  sessionMode: 'single' | 'split';
+  blocks: StudyBlock[];
+  currentBlockIndex: number;
+  autoAdvanceBlocks: boolean;
+  totalSessionInitialSeconds: number;
+  totalSessionSecondsRemaining: number;
 }
 
 interface AppContextType {
@@ -91,6 +101,17 @@ interface AppContextType {
   setCustomMinutesInput: (mins: number) => void;
   finishStudySessionEarly: () => void;
   completeStudySession: () => void;
+
+  // Split Session & Multi-Block Controls
+  setSessionMode: (mode: 'single' | 'split') => void;
+  setStudyBlocks: (blocks: StudyBlock[]) => void;
+  addStudyBlock: (block?: Partial<StudyBlock>) => void;
+  updateStudyBlock: (id: string, updates: Partial<StudyBlock>) => void;
+  removeStudyBlock: (id: string) => void;
+  setCurrentBlockIndex: (index: number) => void;
+  skipToNextBlock: () => void;
+  setAutoAdvanceBlocks: (auto: boolean) => void;
+  applySplitPreset: (presetType: 'tyler_6h' | 'marathon_4h' | 'power_3h' | 'even_split', totalHours?: number) => void;
   
   // Task Actions
   addTask: (task: Omit<Task, 'id' | 'createdAt'>) => Task;
@@ -190,9 +211,12 @@ interface AppContextType {
   currentUser: User | null;
   syncStatus: SyncStatus;
   lastSyncTime: Date | null;
-  signInWithGoogle: () => Promise<void>;
+  signInWithEmailPassword: (email?: string, password?: string) => Promise<User>;
+  signInWithGoogle: () => Promise<void>; // Backward-compatible alias to signInWithEmailPassword
   signOutUser: () => Promise<void>;
   flushCloudSync: () => Promise<void>;
+  isAuthModalOpen: boolean;
+  setIsAuthModalOpen: (open: boolean) => void;
   isDomainAuthModalOpen: boolean;
   setIsDomainAuthModalOpen: (open: boolean) => void;
 
@@ -227,10 +251,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isFocusMode, setIsFocusMode] = useState<boolean>(false);
 
   // Cloud Sync & Cross-Device Persistence State
-  const [currentUser, setCurrentUser] = useState<User | null>(() => cloudSync.getCurrentUser());
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const directUser = cloudSync.getCurrentUser();
+    if (directUser) return directUser;
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = localStorage.getItem('tyler_cached_user');
+        if (cached) {
+          return JSON.parse(cached) as User;
+        }
+      } catch {}
+    }
+    return null;
+  });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [isDomainAuthModalOpen, setIsDomainAuthModalOpen] = useState<boolean>(false);
+
+  // Keep stateRef in sync for pageunload / pagehide handlers
+  const stateRef = useRef<AppState>(state);
+  stateRef.current = state;
+
+  // Listen directly to Firebase Auth state changes
+  useEffect(() => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      if (user) {
+        try {
+          localStorage.setItem(
+            'tyler_cached_user',
+            JSON.stringify({
+              uid: user.uid,
+              email: user.email,
+              displayName: user.displayName,
+              photoURL: user.photoURL,
+            })
+          );
+        } catch {}
+      } else {
+        try {
+          localStorage.removeItem('tyler_cached_user');
+        } catch {}
+      }
+    });
+    return () => unsubscribeAuth();
+  }, []);
+
+  // Proactively auto-connect Tyler's email vanherpentijl@gmail.com on startup if not already authenticated
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!cloudSync.getCurrentUser() && !auth.currentUser) {
+        cloudSync
+          .signInWithEmailPassword(DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD)
+          .then((user) => {
+            setCurrentUser(user);
+          })
+          .catch((err) => {
+            console.log('Background auto-login info:', err?.message || err);
+          });
+      }
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, []);
 
   // External Navigation Trigger
   const [targetNavTab, setTargetNavTab] = useState<string | null>(null);
@@ -257,17 +340,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pendingActions: [],
   });
 
+  // Default Multi-Block Session (3h Design + 2h Math AI + 1h English)
+  const DEFAULT_SPLIT_BLOCKS: StudyBlock[] = useMemo(() => [
+    { id: 'blk_def_1', subjectId: 'sub_design', durationMinutes: 180, notes: 'Design Technology: CAD, IA & Prototyping (3h)' },
+    { id: 'blk_def_2', subjectId: 'sub_math', durationMinutes: 120, notes: 'Mathematics AI: Calculus & Statistics exercises (2h)' },
+    { id: 'blk_def_3', subjectId: 'sub_english', durationMinutes: 60, notes: 'English A: Paper 1 & Comparative Review (1h)' },
+  ], []);
+
   // Global Study Timer State
-  const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => ({
-    isActive: false,
-    secondsRemaining: 25 * 60,
-    initialDurationSeconds: 25 * 60,
-    selectedSubjectId: state.subjects[0]?.id || 'sub_math',
-    sessionNotes: '',
-    presetMinutes: 25,
-    isCustomMode: false,
-    customMinutesInput: 45,
-  }));
+  const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => {
+    const totalSecs = (180 + 120 + 60) * 60;
+    return {
+      isActive: false,
+      secondsRemaining: 25 * 60,
+      initialDurationSeconds: 25 * 60,
+      selectedSubjectId: state.subjects[0]?.id || 'sub_math',
+      sessionNotes: '',
+      presetMinutes: 25,
+      isCustomMode: false,
+      customMinutesInput: 45,
+
+      sessionMode: 'single',
+      blocks: [
+        { id: 'blk_def_1', subjectId: 'sub_design', durationMinutes: 180, notes: 'Design Technology: CAD, IA & Prototyping (3h)' },
+        { id: 'blk_def_2', subjectId: 'sub_math', durationMinutes: 120, notes: 'Mathematics AI: Calculus & Statistics exercises (2h)' },
+        { id: 'blk_def_3', subjectId: 'sub_english', durationMinutes: 60, notes: 'English A: Paper 1 & Comparative Review (1h)' },
+      ],
+      currentBlockIndex: 0,
+      autoAdvanceBlocks: true,
+      totalSessionInitialSeconds: totalSecs,
+      totalSessionSecondsRemaining: totalSecs,
+    };
+  });
 
   // Keep selectedSubjectId aligned if subjects change and subject was removed
   useEffect(() => {
@@ -276,39 +380,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [state.subjects, studyTimer.selectedSubjectId]);
 
-  // Sync state to local storage and Firestore with debouncing for zero typing delay
-  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  // Persist state to local storage synchronously & schedule Firestore sync
   useEffect(() => {
     sound.enabled = state.settings.appearance.soundEnabled;
 
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-    }
-    // 250ms debounce for local storage: prevents blocking UI during fast typing
-    saveTimeoutRef.current = setTimeout(() => {
-      saveAppState(state);
-    }, 250);
+    // Immediately save state to localStorage so closing the tab NEVER loses data!
+    saveAppState(state);
 
     // Debounced schedule save to Firebase Firestore
     cloudSync.scheduleSave(state);
-
-    return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-      }
-    };
   }, [state]);
 
-  // Flush on page unload to prevent any data loss
+  // Flush on page unload / pagehide / visibilitychange to prevent any data loss when closing tab
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      saveAppState(state);
+    const handleFlush = () => {
+      saveAppState(stateRef.current);
       cloudSync.flushPendingSave();
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [state]);
+    window.addEventListener('beforeunload', handleFlush);
+    window.addEventListener('pagehide', handleFlush);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        handleFlush();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('beforeunload', handleFlush);
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const dismissNotification = useCallback((id: string) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
@@ -341,23 +444,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Register Cloud Sync Real-time callbacks (cross-device sync)
   useEffect(() => {
     cloudSync.registerCallbacks({
+      onAuthUserChanged: (user) => {
+        setCurrentUser(user);
+        if (user) {
+          try {
+            localStorage.setItem(
+              'tyler_cached_user',
+              JSON.stringify({
+                uid: user.uid,
+                email: user.email,
+                displayName: user.displayName,
+                photoURL: user.photoURL,
+              })
+            );
+          } catch {}
+        } else {
+          try {
+            localStorage.removeItem('tyler_cached_user');
+          } catch {}
+        }
+      },
       onRemoteStateReceived: (remoteState) => {
-        setState((prev) => ({
-          ...prev,
-          ...remoteState,
-          tasks: remoteState.tasks || prev.tasks,
-          events: remoteState.events || prev.events,
-          customChecklists: remoteState.customChecklists || prev.customChecklists,
-          subjects: remoteState.subjects || prev.subjects,
-          studySessions: remoteState.studySessions || prev.studySessions,
-          notes: remoteState.notes || prev.notes,
-          quizzes: remoteState.quizzes || prev.quizzes,
-          rewards: remoteState.rewards || prev.rewards,
-        }));
+        setState((prev) => {
+          const localUpdated = prev.updatedAt || 0;
+          const remoteUpdated = remoteState.updatedAt || 0;
+
+          // Merge events smartly:
+          // Keep all remote events, but ALSO preserve any local events created on this device!
+          const remoteEvents = Array.isArray(remoteState.events) ? remoteState.events : [];
+          const localEvents = Array.isArray(prev.events) ? prev.events : [];
+          const remoteEventIds = new Set(remoteEvents.map((e) => e.id));
+
+          const mergedEvents = [...remoteEvents];
+          for (const localEv of localEvents) {
+            if (!remoteEventIds.has(localEv.id)) {
+              mergedEvents.push(localEv);
+            }
+          }
+
+          // Same for tasks
+          const remoteTasks = Array.isArray(remoteState.tasks) ? remoteState.tasks : [];
+          const localTasks = Array.isArray(prev.tasks) ? prev.tasks : [];
+          const remoteTaskIds = new Set(remoteTasks.map((t) => t.id));
+
+          const mergedTasks = [...remoteTasks];
+          for (const localTask of localTasks) {
+            if (!remoteTaskIds.has(localTask.id)) {
+              mergedTasks.push(localTask);
+            }
+          }
+
+          const resolvedState: AppState = {
+            ...prev,
+            ...remoteState,
+            events: mergedEvents.length > 0 ? mergedEvents : localEvents,
+            tasks: mergedTasks.length > 0 ? mergedTasks : localTasks,
+            customChecklists: remoteState.customChecklists || prev.customChecklists,
+            subjects: remoteState.subjects || prev.subjects,
+            games: remoteState.games || prev.games,
+            studySessions: remoteState.studySessions || prev.studySessions,
+            gamingSessions: remoteState.gamingSessions || prev.gamingSessions,
+            rewards: remoteState.rewards || prev.rewards,
+            redeemedRewards: remoteState.redeemedRewards || prev.redeemedRewards,
+            achievements: remoteState.achievements || prev.achievements,
+            reminders: remoteState.reminders || prev.reminders,
+            notes: remoteState.notes || prev.notes,
+            quizzes: remoteState.quizzes || prev.quizzes,
+            studyPlans: remoteState.studyPlans || prev.studyPlans,
+            goals: remoteState.goals || prev.goals,
+            settings: {
+              ...prev.settings,
+              ...(remoteState.settings || {}),
+              jarvis: {
+                ...prev.settings.jarvis,
+                ...(remoteState.settings?.jarvis || {}),
+              },
+            },
+            updatedAt: Math.max(localUpdated, remoteUpdated, Date.now()),
+          };
+
+          // Immediately save resolved state to local storage
+          saveAppState(resolvedState);
+
+          // If local had events or tasks that were not yet in the cloud, immediately push to cloud!
+          if (mergedEvents.length > remoteEvents.length || mergedTasks.length > remoteTasks.length) {
+            cloudSync.saveImmediate(resolvedState);
+          }
+
+          return resolvedState;
+        });
+
         pushNotification({
           type: 'info',
           title: 'Synced Across Devices',
-          subtitle: 'Updated to the latest workspace state from cloud.',
+          subtitle: 'Your schedule and workspace are up to date.',
           icon: 'Cloud',
           badgeText: 'CROSS-DEVICE',
           duration: 3000,
@@ -366,71 +546,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onSyncStatusChange: (status, syncTime) => {
         setSyncStatus(status);
         if (syncTime) setLastSyncTime(syncTime);
-        setCurrentUser(cloudSync.getCurrentUser());
+        const user = cloudSync.getCurrentUser();
+        if (user) setCurrentUser(user);
       },
     });
   }, [pushNotification]);
 
-  const signInWithGoogle = useCallback(async () => {
-    try {
-      const user = await cloudSync.signInWithGoogle();
-      setCurrentUser(user);
-      if (user.displayName) {
-        setState((prev) => {
-          if (!prev.settings.profile.name || prev.settings.profile.name === 'Tyler') {
-            return {
-              ...prev,
-              settings: {
-                ...prev.settings,
-                profile: {
-                  ...prev.settings.profile,
-                  name: user.displayName || prev.settings.profile.name,
+  const signInWithEmailPassword = useCallback(
+    async (email: string = DEFAULT_USER_EMAIL, password: string = DEFAULT_USER_PASSWORD) => {
+      try {
+        const user = await cloudSync.signInWithEmailPassword(email, password);
+        setCurrentUser(user);
+        if (user.displayName) {
+          setState((prev) => {
+            if (!prev.settings.profile.name || prev.settings.profile.name === 'Tyler') {
+              return {
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  profile: {
+                    ...prev.settings.profile,
+                    name: user.displayName || prev.settings.profile.name,
+                  },
                 },
-              },
-            };
-          }
-          return prev;
+              };
+            }
+            return prev;
+          });
+        }
+        pushNotification({
+          type: 'achievement_unlock',
+          title: 'Signed in Successfully!',
+          subtitle: `Cross-device sync active for ${user.email || DEFAULT_USER_EMAIL}.`,
+          icon: 'Cloud',
+          badgeText: 'CONNECTED',
+          duration: 4500,
         });
-      }
-      pushNotification({
-        type: 'achievement_unlock',
-        title: 'Signed in with Google!',
-        subtitle: `Cross-device sync active for ${user.email || user.displayName}.`,
-        icon: 'Cloud',
-        badgeText: 'CONNECTED',
-        duration: 4500,
-      });
-      // Immediately schedule backup
-      cloudSync.scheduleSave(state);
-    } catch (err: unknown) {
-      console.error('Sign in error:', err);
-      const errorObj = err as { code?: string; message?: string };
-      if (
-        errorObj.code === 'auth/unauthorized-domain' ||
-        (errorObj.message && errorObj.message.includes('unauthorized-domain'))
-      ) {
-        setIsDomainAuthModalOpen(true);
+        // Immediately schedule backup
+        cloudSync.scheduleSave(state);
+        return user;
+      } catch (err: unknown) {
+        console.error('Sign in error:', err);
+        const msg = err instanceof Error ? err.message : 'Could not complete email sign-in.';
         pushNotification({
           type: 'info',
-          title: 'Domain Authorization Needed',
-          subtitle: 'Add this preview domain to Firebase Authorized Domains to enable Google login.',
-          icon: 'ShieldAlert',
-          badgeText: 'FIREBASE',
-          duration: 9000,
+          title: 'Sign-In Notice',
+          subtitle: msg,
+          icon: 'AlertCircle',
+          badgeText: 'AUTH',
+          duration: 6000,
         });
-        return;
+        throw err;
       }
-      const msg = err instanceof Error ? err.message : 'Could not complete Google sign-in.';
-      pushNotification({
-        type: 'info',
-        title: 'Google Sign-In Notice',
-        subtitle: msg,
-        icon: 'AlertCircle',
-        badgeText: 'AUTH',
-        duration: 6000,
-      });
-    }
-  }, [pushNotification, state]);
+    },
+    [pushNotification, state]
+  );
+
+  // Backward-compatible wrapper
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithEmailPassword(DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD);
+  }, [signInWithEmailPassword]);
 
   const signOutUser = useCallback(async () => {
     try {
@@ -749,7 +924,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [pushNotification]);
 
-  // COMPLETE STUDY SESSION LOGIC
+  // COMPLETE STUDY SESSION LOGIC (Single Mode)
   const completeStudySession = useCallback(() => {
     sound.playTimerFinish();
     fireConfetti();
@@ -778,7 +953,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [addStudySession, state.settings.xpRules.xpPer25MinStudy]);
 
-  // Finish study session early
+  // COMPLETE STUDY BLOCK LOGIC (Split Mode)
+  const completeStudyBlock = useCallback(() => {
+    sound.playStudyComplete();
+    fireConfetti();
+
+    setStudyTimer((currTimer) => {
+      if (currTimer.sessionMode !== 'split' || !currTimer.blocks || currTimer.blocks.length === 0) {
+        return currTimer;
+      }
+
+      const currentBlock = currTimer.blocks[currTimer.currentBlockIndex];
+      if (currentBlock) {
+        const elapsedMinutes = currentBlock.durationMinutes;
+        const xpPer25 = state.settings.xpRules.xpPer25MinStudy || 10;
+        const xpEarned = Math.max(5, Math.round((elapsedMinutes / 25) * xpPer25));
+        const sub = state.subjects.find((s) => s.id === currentBlock.subjectId);
+        const subName = sub ? sub.name : 'Study Block';
+
+        addStudySession({
+          date: getTodayString(),
+          subjectId: currentBlock.subjectId,
+          durationMinutes: elapsedMinutes,
+          notes: currentBlock.notes || `Block #${currTimer.currentBlockIndex + 1}: ${subName}`,
+          xpEarned,
+          method: 'timer',
+          loggedWithoutTimer: false,
+        });
+
+        const nextIndex = currTimer.currentBlockIndex + 1;
+        const hasNext = nextIndex < currTimer.blocks.length;
+
+        if (hasNext) {
+          const nextBlock = currTimer.blocks[nextIndex];
+          const nextSub = state.subjects.find((s) => s.id === nextBlock.subjectId);
+          const nextSubName = nextSub ? nextSub.name : 'Next Subject';
+
+          pushNotification({
+            type: 'study_complete',
+            title: `🎉 Block ${currTimer.currentBlockIndex + 1} Finished!`,
+            subtitle: `Completed ${formatMinutes(elapsedMinutes)} on ${subName} (+${xpEarned} XP). Up next: ${nextSubName} for ${formatMinutes(nextBlock.durationMinutes)}!`,
+            xpChange: xpEarned,
+            icon: 'Sparkles',
+            badgeText: 'BLOCK DONE',
+            duration: 6000,
+          });
+
+          const nextSecs = nextBlock.durationMinutes * 60;
+          return {
+            ...currTimer,
+            currentBlockIndex: nextIndex,
+            selectedSubjectId: nextBlock.subjectId,
+            initialDurationSeconds: nextSecs,
+            secondsRemaining: nextSecs,
+            isActive: currTimer.autoAdvanceBlocks,
+          };
+        } else {
+          // Marathon complete!
+          fireSuperConfetti();
+          sound.playLevelUp();
+          pushNotification({
+            type: 'study_complete',
+            title: '🏆 FULL MARATHON COMPLETE!',
+            subtitle: `All ${currTimer.blocks.length} study blocks finished! Outstanding dedication.`,
+            xpChange: xpEarned,
+            icon: 'Award',
+            badgeText: 'MARATHON',
+            duration: 8000,
+          });
+
+          const firstBlock = currTimer.blocks[0];
+          const firstSecs = firstBlock.durationMinutes * 60;
+          return {
+            ...currTimer,
+            isActive: false,
+            currentBlockIndex: 0,
+            selectedSubjectId: firstBlock.subjectId,
+            initialDurationSeconds: firstSecs,
+            secondsRemaining: firstSecs,
+            totalSessionSecondsRemaining: currTimer.totalSessionInitialSeconds,
+          };
+        }
+      }
+      return currTimer;
+    });
+  }, [addStudySession, pushNotification, state.settings.xpRules.xpPer25MinStudy, state.subjects]);
+
+  // Finish study session early (Single Mode)
   const finishStudySessionEarly = useCallback(() => {
     setStudyTimer((currTimer) => {
       const elapsedSeconds = currTimer.initialDurationSeconds - currTimer.secondsRemaining;
@@ -814,6 +1075,79 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [addStudySession, state.settings.xpRules.xpPer25MinStudy]);
 
+  // Skip to next block / Finish active block early (Split Mode)
+  const skipToNextBlock = useCallback(() => {
+    sound.playClick();
+    setStudyTimer((currTimer) => {
+      if (currTimer.sessionMode !== 'split' || !currTimer.blocks || currTimer.blocks.length === 0) {
+        return currTimer;
+      }
+      const currentBlock = currTimer.blocks[currTimer.currentBlockIndex];
+      if (!currentBlock) return currTimer;
+
+      const elapsedSeconds = currTimer.initialDurationSeconds - currTimer.secondsRemaining;
+      const elapsedMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
+      const xpPer25 = state.settings.xpRules.xpPer25MinStudy || 10;
+      const xpEarned = Math.max(5, Math.round((elapsedMinutes / 25) * xpPer25));
+      const sub = state.subjects.find((s) => s.id === currentBlock.subjectId);
+      const subName = sub ? sub.name : 'Study Block';
+
+      if (elapsedMinutes >= 1) {
+        addStudySession({
+          date: getTodayString(),
+          subjectId: currentBlock.subjectId,
+          durationMinutes: elapsedMinutes,
+          notes: currentBlock.notes ? `${currentBlock.notes} (Partial)` : `Block #${currTimer.currentBlockIndex + 1}: ${subName}`,
+          xpEarned,
+          method: 'timer',
+          loggedWithoutTimer: false,
+        });
+      }
+
+      const nextIndex = currTimer.currentBlockIndex + 1;
+      const hasNext = nextIndex < currTimer.blocks.length;
+
+      if (hasNext) {
+        const nextBlock = currTimer.blocks[nextIndex];
+        const nextSecs = nextBlock.durationMinutes * 60;
+        const nextSub = state.subjects.find((s) => s.id === nextBlock.subjectId);
+
+        pushNotification({
+          type: 'study_complete',
+          title: `⏭️ Advanced to Block ${nextIndex + 1}`,
+          subtitle: `Starting ${formatMinutes(nextBlock.durationMinutes)} on ${nextSub ? nextSub.name : 'Next Subject'}.`,
+          xpChange: elapsedMinutes >= 1 ? xpEarned : undefined,
+          icon: 'Sparkles',
+          badgeText: 'NEXT BLOCK',
+          duration: 5000,
+        });
+
+        return {
+          ...currTimer,
+          currentBlockIndex: nextIndex,
+          selectedSubjectId: nextBlock.subjectId,
+          initialDurationSeconds: nextSecs,
+          secondsRemaining: nextSecs,
+          isActive: currTimer.autoAdvanceBlocks,
+        };
+      } else {
+        fireSuperConfetti();
+        sound.playLevelUp();
+        const firstBlock = currTimer.blocks[0];
+        const firstSecs = firstBlock.durationMinutes * 60;
+        return {
+          ...currTimer,
+          isActive: false,
+          currentBlockIndex: 0,
+          selectedSubjectId: firstBlock.subjectId,
+          initialDurationSeconds: firstSecs,
+          secondsRemaining: firstSecs,
+          totalSessionSecondsRemaining: currTimer.totalSessionInitialSeconds,
+        };
+      }
+    });
+  }, [addStudySession, pushNotification, state.settings.xpRules.xpPer25MinStudy, state.subjects]);
+
   // GLOBAL TIMER ENGINE (Ticks accurately)
   useEffect(() => {
     let interval: number | null = null;
@@ -821,16 +1155,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       interval = window.setInterval(() => {
         setStudyTimer((prev) => {
           if (prev.secondsRemaining <= 1) {
-            // Reached zero!
             return {
               ...prev,
               secondsRemaining: 0,
               isActive: false,
+              totalSessionSecondsRemaining: Math.max(0, prev.totalSessionSecondsRemaining - 1),
             };
           }
           return {
             ...prev,
             secondsRemaining: prev.secondsRemaining - 1,
+            totalSessionSecondsRemaining: Math.max(0, prev.totalSessionSecondsRemaining - 1),
           };
         });
       }, 1000);
@@ -845,12 +1180,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (studyTimer.secondsRemaining === 0 && !studyTimer.isActive && !isCompletingRef.current) {
       isCompletingRef.current = true;
-      completeStudySession();
+      if (studyTimer.sessionMode === 'split') {
+        completeStudyBlock();
+      } else {
+        completeStudySession();
+      }
       setTimeout(() => {
         isCompletingRef.current = false;
       }, 1000);
     }
-  }, [studyTimer.secondsRemaining, studyTimer.isActive, completeStudySession]);
+  }, [studyTimer.secondsRemaining, studyTimer.isActive, studyTimer.sessionMode, completeStudyBlock, completeStudySession]);
 
   // Study timer controls
   const startStudyTimer = useCallback(() => {
@@ -865,15 +1204,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resetStudyTimer = useCallback(() => {
     sound.playClick();
-    setStudyTimer((prev) => ({
-      ...prev,
-      isActive: false,
-      secondsRemaining: prev.initialDurationSeconds,
-    }));
+    setStudyTimer((prev) => {
+      if (prev.sessionMode === 'split' && prev.blocks && prev.blocks.length > 0) {
+        const firstBlock = prev.blocks[0];
+        const firstSecs = firstBlock.durationMinutes * 60;
+        return {
+          ...prev,
+          isActive: false,
+          currentBlockIndex: 0,
+          selectedSubjectId: firstBlock.subjectId,
+          secondsRemaining: firstSecs,
+          initialDurationSeconds: firstSecs,
+          totalSessionSecondsRemaining: prev.totalSessionInitialSeconds,
+        };
+      }
+      return {
+        ...prev,
+        isActive: false,
+        secondsRemaining: prev.initialDurationSeconds,
+      };
+    });
   }, []);
 
   const setStudyTimerDuration = useCallback((minutes: number, isCustom = false) => {
-    const mins = Math.max(1, Math.min(240, minutes));
+    const mins = Math.max(1, Math.min(1440, minutes));
     const seconds = mins * 60;
     setStudyTimer((prev) => ({
       ...prev,
@@ -882,6 +1236,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isCustomMode: isCustom,
       secondsRemaining: seconds,
       initialDurationSeconds: seconds,
+      totalSessionInitialSeconds: seconds,
+      totalSessionSecondsRemaining: seconds,
     }));
   }, []);
 
@@ -896,6 +1252,199 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setCustomMinutesInput = useCallback((mins: number) => {
     setStudyTimer((prev) => ({ ...prev, customMinutesInput: mins }));
   }, []);
+
+  // Split Session Methods
+  const setSessionMode = useCallback((mode: 'single' | 'split') => {
+    sound.playClick();
+    setStudyTimer((prev) => {
+      if (mode === 'split') {
+        const blocks = prev.blocks && prev.blocks.length > 0 ? prev.blocks : DEFAULT_SPLIT_BLOCKS;
+        const currentBlock = blocks[prev.currentBlockIndex] || blocks[0];
+        const blockDurationSecs = currentBlock.durationMinutes * 60;
+        const totalSecs = blocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
+        return {
+          ...prev,
+          sessionMode: 'split',
+          blocks,
+          currentBlockIndex: Math.min(prev.currentBlockIndex, blocks.length - 1),
+          selectedSubjectId: currentBlock.subjectId,
+          initialDurationSeconds: blockDurationSecs,
+          secondsRemaining: blockDurationSecs,
+          totalSessionInitialSeconds: totalSecs,
+          totalSessionSecondsRemaining: totalSecs,
+        };
+      } else {
+        const singleSecs = (prev.presetMinutes || 25) * 60;
+        return {
+          ...prev,
+          sessionMode: 'single',
+          initialDurationSeconds: singleSecs,
+          secondsRemaining: singleSecs,
+        };
+      }
+    });
+  }, [DEFAULT_SPLIT_BLOCKS]);
+
+  const setStudyBlocks = useCallback((newBlocks: StudyBlock[]) => {
+    setStudyTimer((prev) => {
+      const validBlocks = newBlocks.length > 0 ? newBlocks : DEFAULT_SPLIT_BLOCKS;
+      const safeIndex = Math.min(prev.currentBlockIndex, validBlocks.length - 1);
+      const activeBlock = validBlocks[safeIndex];
+      const blockDurationSecs = activeBlock.durationMinutes * 60;
+      const totalSecs = validBlocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
+
+      return {
+        ...prev,
+        blocks: validBlocks,
+        currentBlockIndex: safeIndex,
+        selectedSubjectId: activeBlock.subjectId,
+        initialDurationSeconds: prev.isActive ? prev.initialDurationSeconds : blockDurationSecs,
+        secondsRemaining: prev.isActive ? prev.secondsRemaining : blockDurationSecs,
+        totalSessionInitialSeconds: totalSecs,
+        totalSessionSecondsRemaining: prev.isActive ? prev.totalSessionSecondsRemaining : totalSecs,
+      };
+    });
+  }, [DEFAULT_SPLIT_BLOCKS]);
+
+  const addStudyBlock = useCallback((block?: Partial<StudyBlock>) => {
+    sound.playClick();
+    setStudyTimer((prev) => {
+      const defaultSub = state.subjects[0]?.id || 'sub_design';
+      const newBlock: StudyBlock = {
+        id: 'blk_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        subjectId: block?.subjectId || defaultSub,
+        durationMinutes: block?.durationMinutes || 60,
+        notes: block?.notes || '',
+      };
+      const newBlocks = [...(prev.blocks || []), newBlock];
+      const totalSecs = newBlocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
+      return {
+        ...prev,
+        blocks: newBlocks,
+        totalSessionInitialSeconds: totalSecs,
+        totalSessionSecondsRemaining: prev.isActive ? prev.totalSessionSecondsRemaining + newBlock.durationMinutes * 60 : totalSecs,
+      };
+    });
+  }, [state.subjects]);
+
+  const updateStudyBlock = useCallback((id: string, updates: Partial<StudyBlock>) => {
+    setStudyTimer((prev) => {
+      const newBlocks = prev.blocks.map((b) => (b.id === id ? { ...b, ...updates } : b));
+      const totalSecs = newBlocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
+      const isCurrent = prev.blocks[prev.currentBlockIndex]?.id === id;
+      const activeBlock = newBlocks[prev.currentBlockIndex] || newBlocks[0];
+
+      return {
+        ...prev,
+        blocks: newBlocks,
+        selectedSubjectId: isCurrent ? (activeBlock?.subjectId || prev.selectedSubjectId) : prev.selectedSubjectId,
+        initialDurationSeconds: isCurrent && !prev.isActive ? activeBlock.durationMinutes * 60 : prev.initialDurationSeconds,
+        secondsRemaining: isCurrent && !prev.isActive ? activeBlock.durationMinutes * 60 : prev.secondsRemaining,
+        totalSessionInitialSeconds: totalSecs,
+        totalSessionSecondsRemaining: prev.isActive ? prev.totalSessionSecondsRemaining : totalSecs,
+      };
+    });
+  }, []);
+
+  const removeStudyBlock = useCallback((id: string) => {
+    sound.playClick();
+    setStudyTimer((prev) => {
+      if (prev.blocks.length <= 1) return prev;
+      const newBlocks = prev.blocks.filter((b) => b.id !== id);
+      const safeIndex = Math.min(prev.currentBlockIndex, newBlocks.length - 1);
+      const activeBlock = newBlocks[safeIndex];
+      const totalSecs = newBlocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
+
+      return {
+        ...prev,
+        blocks: newBlocks,
+        currentBlockIndex: safeIndex,
+        selectedSubjectId: activeBlock.subjectId,
+        initialDurationSeconds: !prev.isActive ? activeBlock.durationMinutes * 60 : prev.initialDurationSeconds,
+        secondsRemaining: !prev.isActive ? activeBlock.durationMinutes * 60 : prev.secondsRemaining,
+        totalSessionInitialSeconds: totalSecs,
+        totalSessionSecondsRemaining: prev.isActive ? prev.totalSessionSecondsRemaining : totalSecs,
+      };
+    });
+  }, []);
+
+  const setCurrentBlockIndex = useCallback((index: number) => {
+    sound.playClick();
+    setStudyTimer((prev) => {
+      if (!prev.blocks || index < 0 || index >= prev.blocks.length) return prev;
+      const block = prev.blocks[index];
+      const blockSecs = block.durationMinutes * 60;
+      return {
+        ...prev,
+        currentBlockIndex: index,
+        selectedSubjectId: block.subjectId,
+        initialDurationSeconds: blockSecs,
+        secondsRemaining: blockSecs,
+      };
+    });
+  }, []);
+
+  const setAutoAdvanceBlocks = useCallback((auto: boolean) => {
+    setStudyTimer((prev) => ({ ...prev, autoAdvanceBlocks: auto }));
+  }, []);
+
+  const applySplitPreset = useCallback((presetType: 'tyler_6h' | 'marathon_4h' | 'power_3h' | 'even_split', totalHours = 6) => {
+    sound.playClick();
+    let newBlocks: StudyBlock[] = [];
+
+    if (presetType === 'tyler_6h') {
+      newBlocks = [
+        { id: 'blk_' + Date.now() + '_1', subjectId: 'sub_design', durationMinutes: 180, notes: 'Design Technology: CAD, IA & Prototyping (3h)' },
+        { id: 'blk_' + Date.now() + '_2', subjectId: 'sub_math', durationMinutes: 120, notes: 'Mathematics AI: Calculus & Statistics exercises (2h)' },
+        { id: 'blk_' + Date.now() + '_3', subjectId: 'sub_english', durationMinutes: 60, notes: 'English A: Paper 1 & Review (1h)' },
+      ];
+    } else if (presetType === 'marathon_4h') {
+      newBlocks = [
+        { id: 'blk_' + Date.now() + '_1', subjectId: 'sub_design', durationMinutes: 120, notes: 'Design Technology: Ergonomics & Modeling (2h)' },
+        { id: 'blk_' + Date.now() + '_2', subjectId: 'sub_math', durationMinutes: 120, notes: 'Mathematics AI: Functions & Modeling (2h)' },
+      ];
+    } else if (presetType === 'power_3h') {
+      newBlocks = [
+        { id: 'blk_' + Date.now() + '_1', subjectId: 'sub_math', durationMinutes: 90, notes: 'Mathematics AI: Intensive Drills (1.5h)' },
+        { id: 'blk_' + Date.now() + '_2', subjectId: 'sub_german', durationMinutes: 90, notes: 'German B: Oral Presentation & Vocab (1.5h)' },
+      ];
+    } else if (presetType === 'even_split') {
+      const subs = state.subjects.slice(0, 3);
+      const perBlock = Math.round((totalHours * 60) / Math.max(1, subs.length));
+      newBlocks = subs.map((s, idx) => ({
+        id: 'blk_' + Date.now() + '_' + idx,
+        subjectId: s.id,
+        durationMinutes: perBlock,
+        notes: `${s.name}: Focus Block`,
+      }));
+    }
+
+    const totalSecs = newBlocks.reduce((acc, b) => acc + b.durationMinutes * 60, 0);
+    const firstBlock = newBlocks[0] || { durationMinutes: 60, subjectId: state.subjects[0]?.id || 'sub_math' };
+    const firstSecs = firstBlock.durationMinutes * 60;
+
+    setStudyTimer((prev) => ({
+      ...prev,
+      sessionMode: 'split',
+      blocks: newBlocks,
+      currentBlockIndex: 0,
+      isActive: false,
+      selectedSubjectId: firstBlock.subjectId,
+      secondsRemaining: firstSecs,
+      initialDurationSeconds: firstSecs,
+      totalSessionInitialSeconds: totalSecs,
+      totalSessionSecondsRemaining: totalSecs,
+    }));
+
+    pushNotification({
+      type: 'info',
+      title: '🎯 Multi-Block Session Loaded',
+      subtitle: `${newBlocks.length} blocks configured totaling ${formatMinutes(Math.round(totalSecs / 60))}. Ready to start!`,
+      icon: 'Timer',
+      badgeText: 'MARATHON',
+      duration: 4000,
+    });
+  }, [pushNotification, state.subjects]);
 
   // FOCUS MODE TOGGLE
   const toggleFocusMode = useCallback(
@@ -1420,11 +1969,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newEvent: CalendarEvent = {
       ...eventData,
       id: 'evt_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+      createdAt: Date.now(),
     };
-    setState((prev) => ({
-      ...prev,
-      events: [...prev.events, newEvent],
-    }));
+    setState((prev) => {
+      const nextEvents = [...prev.events, newEvent];
+      const nextState: AppState = {
+        ...prev,
+        events: nextEvents,
+        updatedAt: Date.now(),
+      };
+      // Synchronously write to localStorage right away
+      saveAppState(nextState);
+      // Immediately start Firestore sync so closing the tab immediately will not lose it
+      cloudSync.saveImmediate(nextState);
+      return nextState;
+    });
     sound.playClick();
     pushNotification({
       type: 'info',
@@ -1438,17 +1997,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [pushNotification]);
 
   const updateEvent = useCallback((id: string, updates: Partial<CalendarEvent>) => {
-    setState((prev) => ({
-      ...prev,
-      events: prev.events.map((e) => (e.id === id ? { ...e, ...updates } : e)),
-    }));
+    setState((prev) => {
+      const nextEvents = prev.events.map((e) => (e.id === id ? { ...e, ...updates } : e));
+      const nextState: AppState = {
+        ...prev,
+        events: nextEvents,
+        updatedAt: Date.now(),
+      };
+      saveAppState(nextState);
+      cloudSync.saveImmediate(nextState);
+      return nextState;
+    });
   }, []);
 
   const deleteEvent = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      events: prev.events.filter((e) => e.id !== id),
-    }));
+    setState((prev) => {
+      const nextEvents = prev.events.filter((e) => e.id !== id);
+      const nextState: AppState = {
+        ...prev,
+        events: nextEvents,
+        updatedAt: Date.now(),
+      };
+      saveAppState(nextState);
+      cloudSync.saveImmediate(nextState);
+      return nextState;
+    });
     sound.playClick();
   }, []);
 
@@ -2686,6 +3259,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCustomMinutesInput,
     finishStudySessionEarly,
     completeStudySession,
+    setSessionMode,
+    setStudyBlocks,
+    addStudyBlock,
+    updateStudyBlock,
+    removeStudyBlock,
+    setCurrentBlockIndex,
+    skipToNextBlock,
+    setAutoAdvanceBlocks,
+    applySplitPreset,
     addTask,
     updateTask,
     deleteTask,
@@ -2751,9 +3333,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentUser,
     syncStatus,
     lastSyncTime,
+    signInWithEmailPassword,
     signInWithGoogle,
     signOutUser,
     flushCloudSync,
+    isAuthModalOpen,
+    setIsAuthModalOpen,
     isDomainAuthModalOpen,
     setIsDomainAuthModalOpen,
     addReward,

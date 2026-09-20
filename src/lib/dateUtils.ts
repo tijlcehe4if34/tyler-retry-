@@ -153,3 +153,14 @@ export function getDaysDiff(dateStr1: string, dateStr2: string): number {
   const d2 = parseISODate(dateStr2).getTime();
   return Math.round(Math.abs(d2 - d1) / (1000 * 60 * 60 * 24));
 }
+
+export function formatSecondsToHMS(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const seconds = s % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}

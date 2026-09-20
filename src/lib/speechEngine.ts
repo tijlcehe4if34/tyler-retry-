@@ -188,27 +188,36 @@ class SpeechEngine {
   public getAvailableVoices(): VoiceOption[] {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
     const voices = window.speechSynthesis.getVoices() || [];
+    const seenKeys = new Set<string>();
+    const result: VoiceOption[] = [];
 
-    return voices
-      .filter((v) => v.lang.startsWith('en'))
-      .map((v) => {
-        const isNatural =
-          v.name.includes('Natural') ||
-          v.name.includes('Neural') ||
-          v.name.includes('Enhanced') ||
-          v.name.includes('Google');
-        const isPreferred =
-          v.name === this.selectedVoice?.name ||
-          v.voiceURI === this.selectedVoice?.voiceURI;
+    for (const v of voices) {
+      if (!v.lang.startsWith('en')) continue;
 
-        return {
-          name: v.name,
-          lang: v.lang,
-          voiceURI: v.voiceURI,
-          isPreferred,
-          isNatural,
-        };
+      // Unique identifier key across browsers
+      const uniqueKey = `${v.voiceURI || v.name}___${v.lang}`;
+      if (seenKeys.has(uniqueKey)) continue;
+      seenKeys.add(uniqueKey);
+
+      const isNatural =
+        v.name.includes('Natural') ||
+        v.name.includes('Neural') ||
+        v.name.includes('Enhanced') ||
+        v.name.includes('Google');
+      const isPreferred =
+        v.name === this.selectedVoice?.name ||
+        v.voiceURI === this.selectedVoice?.voiceURI;
+
+      result.push({
+        name: v.name,
+        lang: v.lang,
+        voiceURI: v.voiceURI || v.name,
+        isPreferred,
+        isNatural,
       });
+    }
+
+    return result;
   }
 
   public setVoiceByURI(voiceURI: string): boolean {

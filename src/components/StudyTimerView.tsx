@@ -22,9 +22,11 @@ import {
   Minimize2,
   X,
   Calendar,
+  Layers,
 } from 'lucide-react';
 import { DynamicIcon } from './DynamicIcon';
 import { Subject } from '../types';
+import { SplitSessionManager } from './SplitSessionManager';
 
 export const StudyTimerView: React.FC = () => {
   const {
@@ -41,6 +43,8 @@ export const StudyTimerView: React.FC = () => {
     toggleFocusMode,
     isFocusMode,
     addStudySession,
+    setSessionMode,
+    applySplitPreset,
   } = useApp();
 
   const [customInput, setCustomInput] = useState<number>(studyTimer.customMinutesInput || 45);
@@ -180,183 +184,243 @@ export const StudyTimerView: React.FC = () => {
 
       {/* Main Study Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left 7 cols: Timer Display & Controls */}
+        {/* Left 7 cols: Timer Display & Controls OR Split Session Manager */}
         <div className="lg:col-span-7 space-y-6">
-          <div className="p-6 sm:p-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl flex flex-col items-center justify-center space-y-6 text-center shadow-xl relative overflow-hidden">
-            {/* Subject Selector Pills */}
-            <div className="w-full flex items-center justify-center gap-2 flex-wrap">
-              {state.subjects.map((sub) => {
-                const isSelected = sub.id === studyTimer.selectedSubjectId;
-                return (
-                  <button
-                    key={sub.id}
-                    onClick={() => {
-                      sound.playClick();
-                      setStudySubjectId(sub.id);
-                    }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                      isSelected
-                        ? 'text-white shadow-md scale-105'
-                        : 'bg-zinc-950/80 text-zinc-400 hover:text-white border border-zinc-800'
-                    }`}
-                    style={{
-                      backgroundColor: isSelected ? sub.color : undefined,
-                      borderColor: isSelected ? sub.color : undefined,
-                    }}
-                  >
-                    <DynamicIcon
-                      name={sub.icon || 'BookOpen'}
-                      className="w-3.5 h-3.5"
-                    />
-                    <span>{sub.name}</span>
-                  </button>
-                );
-              })}
+          {/* Mode Switcher Banner */}
+          <div className="flex items-center justify-between p-2 bg-zinc-900/90 border border-zinc-800 rounded-2xl">
+            <div className="flex items-center gap-2 px-2">
+              <span className="text-xs font-black uppercase tracking-wider text-zinc-400">Mode:</span>
+              <span className="text-xs text-white font-bold">
+                {studyTimer.sessionMode === 'split' ? 'Multi-Block Marathon Split' : 'Single Subject Timer'}
+              </span>
             </div>
 
-            {/* Circular Timer Visual */}
-            <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
-              {/* Outer Glow & Track */}
-              <svg
-                className="w-full h-full transform -rotate-90"
-                viewBox="0 0 100 100"
-              >
-                <circle
-                  cx="50"
-                  cy="50"
-                  r="44"
-                  className="stroke-zinc-800"
-                  strokeWidth="5"
-                  fill="transparent"
-                />
-                <circle
-                  cx="50"
-                  cy="50"
-                  r="44"
-                  stroke={selectedSubject?.color || '#6366f1'}
-                  strokeWidth="5"
-                  strokeDasharray={276.46}
-                  strokeDashoffset={276.46 - (276.46 * progressPercent) / 100}
-                  strokeLinecap="round"
-                  fill="transparent"
-                  className="transition-all duration-300 drop-shadow-md"
-                />
-              </svg>
-
-              {/* Time in Center */}
-              <div className="absolute flex flex-col items-center justify-center space-y-1">
-                <span className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight">
-                  {timeFormatted}
-                </span>
-                <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 font-mono">
-                  {selectedSubject?.name || 'Studying'}
-                </span>
-                <span className="text-[11px] font-bold text-amber-400 font-mono">
-                  +{estimatedXp} XP upon finish
-                </span>
-              </div>
-            </div>
-
-            {/* Preset Buttons */}
-            <div className="flex items-center gap-2 flex-wrap justify-center">
-              {[
-                { mins: 15, label: '15m Quick Drill' },
-                { mins: 25, label: '25m Pomodoro' },
-                { mins: 50, label: '50m Deep Work' },
-                { mins: 90, label: '90m Exam Block' },
-              ].map(({ mins, label }) => (
-                <button
-                  key={mins}
-                  onClick={() => handleSelectPreset(mins)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
-                    !studyTimer.isCustomMode && studyTimer.presetMinutes === mins
-                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-md'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-
-              <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
-                <input
-                  type="number"
-                  min="5"
-                  max="180"
-                  value={customInput}
-                  onChange={(e) => setCustomInput(parseInt(e.target.value) || 25)}
-                  className="w-12 px-2 py-1 bg-zinc-900 rounded-lg text-xs font-mono text-center text-white focus:outline-hidden"
-                />
-                <button
-                  onClick={handleApplyCustom}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
-                    studyTimer.isCustomMode
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  Custom
-                </button>
-              </div>
-            </div>
-
-            {/* Session Notes Input */}
-            <input
-              type="text"
-              value={studyTimer.sessionNotes}
-              onChange={(e) => setStudySessionNotes(e.target.value)}
-              placeholder="Session notes: e.g. German Konjunktiv II drills, Calculus p.84..."
-              className="w-full max-w-md px-4 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-white placeholder-zinc-500 text-xs focus:outline-hidden focus:border-indigo-500 text-center"
-            />
-
-            {/* Timer Control Buttons */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={resetStudyTimer}
-                className="p-3 text-zinc-400 hover:text-white rounded-2xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 transition-colors"
-                title="Reset Timer"
-              >
-                <RotateCcw className="w-5 h-5" />
-              </button>
-
-              <button
-                onClick={() => {
-                  if (studyTimer.isActive) {
-                    pauseStudyTimer();
-                  } else {
-                    startStudyTimer();
-                  }
-                }}
-                className={`px-8 py-3.5 rounded-2xl font-black text-sm flex items-center gap-2 shadow-xl transition-all hover:scale-105 active:scale-95 cursor-pointer ${
-                  studyTimer.isActive
-                    ? 'bg-amber-500 text-zinc-950 shadow-amber-500/30'
-                    : 'bg-indigo-600 text-white shadow-indigo-600/30 hover:bg-indigo-500'
+                onClick={() => setSessionMode('single')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  studyTimer.sessionMode === 'single'
+                    ? 'bg-zinc-800 text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                {studyTimer.isActive ? (
-                  <>
-                    <Pause className="w-5 h-5 fill-current" />
-                    <span>PAUSE FOCUS</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-5 h-5 fill-current" />
-                    <span>START SESSION</span>
-                  </>
-                )}
+                Single Focus
               </button>
-
-              {studyTimer.isActive && (
-                <button
-                  onClick={finishStudySessionEarly}
-                  className="px-4 py-3 text-xs font-bold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-2xl transition-colors cursor-pointer"
-                  title="Finish and log time now"
-                >
-                  Log Now
-                </button>
-              )}
+              <button
+                onClick={() => {
+                  setSessionMode('split');
+                  if (!studyTimer.blocks || studyTimer.blocks.length === 0) {
+                    applySplitPreset('tyler_6h');
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  studyTimer.sessionMode === 'split'
+                    ? 'bg-indigo-600 text-white shadow-md'
+                    : 'text-indigo-400 hover:text-white bg-indigo-950/40 border border-indigo-500/30'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Split Marathon (6h Split)</span>
+              </button>
             </div>
           </div>
+
+          {studyTimer.sessionMode === 'split' ? (
+            <SplitSessionManager />
+          ) : (
+            <div className="p-6 sm:p-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl flex flex-col items-center justify-center space-y-6 text-center shadow-xl relative overflow-hidden">
+              {/* Quick Split Teaser Banner */}
+              <div
+                onClick={() => {
+                  setSessionMode('split');
+                  applySplitPreset('tyler_6h');
+                }}
+                className="w-full p-2.5 rounded-2xl bg-indigo-950/40 hover:bg-indigo-900/50 border border-indigo-500/30 text-xs text-indigo-300 flex items-center justify-between cursor-pointer transition-all hover:scale-[1.01]"
+              >
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="font-bold">Looking to split a 6h session? (3h Design + 2h Math AI)</span>
+                </div>
+                <span className="font-black text-white hover:underline text-[11px] font-mono">
+                  Launch 6h Split →
+                </span>
+              </div>
+
+              {/* Subject Selector Pills */}
+              <div className="w-full flex items-center justify-center gap-2 flex-wrap">
+                {state.subjects.map((sub) => {
+                  const isSelected = sub.id === studyTimer.selectedSubjectId;
+                  return (
+                    <button
+                      key={sub.id}
+                      onClick={() => {
+                        sound.playClick();
+                        setStudySubjectId(sub.id);
+                      }}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                        isSelected
+                          ? 'text-white shadow-md scale-105'
+                          : 'bg-zinc-950/80 text-zinc-400 hover:text-white border border-zinc-800'
+                      }`}
+                      style={{
+                        backgroundColor: isSelected ? sub.color : undefined,
+                        borderColor: isSelected ? sub.color : undefined,
+                      }}
+                    >
+                      <DynamicIcon
+                        name={sub.icon || 'BookOpen'}
+                        className="w-3.5 h-3.5"
+                      />
+                      <span>{sub.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Circular Timer Visual */}
+              <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
+                {/* Outer Glow & Track */}
+                <svg
+                  className="w-full h-full transform -rotate-90"
+                  viewBox="0 0 100 100"
+                >
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="44"
+                    className="stroke-zinc-800"
+                    strokeWidth="5"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="44"
+                    stroke={selectedSubject?.color || '#6366f1'}
+                    strokeWidth="5"
+                    strokeDasharray={276.46}
+                    strokeDashoffset={276.46 - (276.46 * progressPercent) / 100}
+                    strokeLinecap="round"
+                    fill="transparent"
+                    className="transition-all duration-300 drop-shadow-md"
+                  />
+                </svg>
+
+                {/* Time in Center */}
+                <div className="absolute flex flex-col items-center justify-center space-y-1">
+                  <span className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight">
+                    {timeFormatted}
+                  </span>
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 font-mono">
+                    {selectedSubject?.name || 'Studying'}
+                  </span>
+                  <span className="text-[11px] font-bold text-amber-400 font-mono">
+                    +{estimatedXp} XP upon finish
+                  </span>
+                </div>
+              </div>
+
+              {/* Preset Buttons */}
+              <div className="flex items-center gap-2 flex-wrap justify-center">
+                {[
+                  { mins: 15, label: '15m Quick Drill' },
+                  { mins: 25, label: '25m Pomodoro' },
+                  { mins: 50, label: '50m Deep Work' },
+                  { mins: 90, label: '90m Exam Block' },
+                ].map(({ mins, label }) => (
+                  <button
+                    key={mins}
+                    onClick={() => handleSelectPreset(mins)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                      !studyTimer.isCustomMode && studyTimer.presetMinutes === mins
+                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-md'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+
+                <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
+                  <input
+                    type="number"
+                    min="5"
+                    max="180"
+                    value={customInput}
+                    onChange={(e) => setCustomInput(parseInt(e.target.value) || 25)}
+                    className="w-12 px-2 py-1 bg-zinc-900 rounded-lg text-xs font-mono text-center text-white focus:outline-hidden"
+                  />
+                  <button
+                    onClick={handleApplyCustom}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                      studyTimer.isCustomMode
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                </div>
+              </div>
+
+              {/* Session Notes Input */}
+              <input
+                type="text"
+                value={studyTimer.sessionNotes}
+                onChange={(e) => setStudySessionNotes(e.target.value)}
+                placeholder="Session notes: e.g. German Konjunktiv II drills, Calculus p.84..."
+                className="w-full max-w-md px-4 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-white placeholder-zinc-500 text-xs focus:outline-hidden focus:border-indigo-500 text-center"
+              />
+
+              {/* Timer Control Buttons */}
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={resetStudyTimer}
+                  className="p-3 text-zinc-400 hover:text-white rounded-2xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 transition-colors"
+                  title="Reset Timer"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                </button>
+
+                <button
+                  onClick={() => {
+                    if (studyTimer.isActive) {
+                      pauseStudyTimer();
+                    } else {
+                      startStudyTimer();
+                    }
+                  }}
+                  className={`px-8 py-3.5 rounded-2xl font-black text-sm flex items-center gap-2 shadow-xl transition-all hover:scale-105 active:scale-95 cursor-pointer ${
+                    studyTimer.isActive
+                      ? 'bg-amber-500 text-zinc-950 shadow-amber-500/30'
+                      : 'bg-indigo-600 text-white shadow-indigo-600/30 hover:bg-indigo-500'
+                  }`}
+                >
+                  {studyTimer.isActive ? (
+                    <>
+                      <Pause className="w-5 h-5 fill-current" />
+                      <span>PAUSE FOCUS</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-5 h-5 fill-current" />
+                      <span>START SESSION</span>
+                    </>
+                  )}
+                </button>
+
+                {studyTimer.isActive && (
+                  <button
+                    onClick={finishStudySessionEarly}
+                    className="px-4 py-3 text-xs font-bold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-2xl transition-colors cursor-pointer"
+                    title="Finish and log time now"
+                  >
+                    Log Now
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right 5 cols: Study Stats & Subjects */}

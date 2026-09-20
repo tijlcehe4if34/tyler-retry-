@@ -38,6 +38,7 @@ export interface CalendarEvent {
   color?: string;
   sourceType?: 'event' | 'checklist' | 'routine';
   sourceChecklistId?: string;
+  createdAt?: number;
 }
 
 export interface Subject {
@@ -70,6 +71,13 @@ export interface StudySession {
   xpEarned: number;
   method?: 'timer' | 'manual';
   loggedWithoutTimer?: boolean;
+}
+
+export interface StudyBlock {
+  id: string;
+  subjectId: string;
+  durationMinutes: number;
+  notes?: string;
 }
 
 export interface GamingSession {
@@ -340,6 +348,7 @@ export interface AppState {
   totalXpEarned: number;
   streakCount: number;
   lastActiveDate: string;
+  updatedAt?: number;
 }
 
 export type GamifiedNotificationType =

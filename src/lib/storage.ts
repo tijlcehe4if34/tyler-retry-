@@ -519,12 +519,12 @@ export function loadAppState(): AppState {
     return {
       ...defaultState,
       ...parsed,
-      tasks: (parsed.tasks && parsed.tasks.length > 0) ? parsed.tasks : defaultState.tasks,
-      events: (parsed.events && parsed.events.length > 0) ? parsed.events : defaultState.events,
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : defaultState.tasks,
+      events: Array.isArray(parsed.events) ? parsed.events : defaultState.events,
       subjects: (parsed.subjects && parsed.subjects.length > 0 && !parsed.subjects.some((s) => s.id === 'sub_biology'))
         ? parsed.subjects
         : defaultState.subjects,
-      studySessions: (parsed.studySessions && parsed.studySessions.length > 0)
+      studySessions: Array.isArray(parsed.studySessions)
         ? parsed.studySessions
         : defaultState.studySessions,
       notes: parsed.notes || defaultState.notes,
@@ -545,6 +545,7 @@ export function loadAppState(): AppState {
         ...defaultState.discordBreak,
         ...(parsed.discordBreak || {}),
       },
+      updatedAt: parsed.updatedAt || Date.now(),
     };
   } catch (err) {
     console.error('Error loading state from localStorage:', err);
@@ -555,7 +556,11 @@ export function loadAppState(): AppState {
 export function saveAppState(state: AppState): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const toSave: AppState = {
+      ...state,
+      updatedAt: state.updatedAt || Date.now(),
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
   } catch (err) {
     console.error('Error saving state to localStorage:', err);
   }
