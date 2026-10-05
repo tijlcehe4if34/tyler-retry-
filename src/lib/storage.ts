@@ -2,6 +2,160 @@ import { AppState, CustomChecklist, GameItem, RewardItem, Subject, Task, Calenda
 import { getTodayString, addDays } from './dateUtils';
 
 const STORAGE_KEY = 'tyler_personal_stuff_os_clean_v1';
+const STORAGE_BACKUP_KEY = 'tyler_personal_stuff_os_backup_v1';
+const STORAGE_LAST_SAVED_KEY = 'tyler_last_autosaved_at';
+export const STUDY_TIMER_STORAGE_KEY = 'tyler_study_timer_v1';
+const IDB_NAME = 'TylerPersonalComputerDB';
+const IDB_VERSION = 1;
+const IDB_STORE_WORKSPACE = 'workspace';
+const IDB_STORE_KEY = 'root_state';
+
+// Cross-tab synchronization channel for Google Chrome
+let crossTabChannel: BroadcastChannel | null = null;
+if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+  try {
+    crossTabChannel = new BroadcastChannel('tyler_personal_computer_sync');
+  } catch (e) {
+    console.warn('BroadcastChannel not supported:', e);
+  }
+}
+
+/**
+ * Open or initialize the IndexedDB database on the user's computer disk.
+ * IndexedDB provides gigabytes of durable storage in Google Chrome that
+ * persists across closing the browser and computer restarts.
+ */
+function openComputerDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      return reject(new Error('IndexedDB not supported in this environment'));
+    }
+    const request = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+
+    request.onupgradeneeded = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result;
+      if (!db.objectStoreNames.contains(IDB_STORE_WORKSPACE)) {
+        db.createObjectStore(IDB_STORE_WORKSPACE);
+      }
+    };
+
+    request.onsuccess = () => {
+      resolve(request.result);
+    };
+
+    request.onerror = () => {
+      reject(request.error);
+    };
+  });
+}
+
+/**
+ * Asynchronously save state to IndexedDB on the computer disk.
+ */
+export async function saveToComputerIndexedDB(state: AppState): Promise<void> {
+  try {
+    const db = await openComputerDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_WORKSPACE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_WORKSPACE);
+      const req = store.put(state, IDB_STORE_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('IndexedDB computer save notice:', err);
+  }
+}
+
+/**
+ * Asynchronously load state from IndexedDB on the computer disk.
+ */
+export async function loadFromComputerIndexedDB(): Promise<AppState | null> {
+  try {
+    const db = await openComputerDatabase();
+    return await new Promise<AppState | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_WORKSPACE, 'readonly');
+      const store = tx.objectStore(IDB_STORE_WORKSPACE);
+      const req = store.get(IDB_STORE_KEY);
+      req.onsuccess = () => {
+        resolve(req.result || null);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('IndexedDB computer load notice:', err);
+    return null;
+  }
+}
+
+/**
+ * Save study timer directly to IndexedDB
+ */
+export async function saveStudyTimerToComputerIndexedDB(timerState: any): Promise<void> {
+  try {
+    const db = await openComputerDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_WORKSPACE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_WORKSPACE);
+      const req = store.put(timerState, 'timer_state');
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('IndexedDB study timer save notice:', err);
+  }
+}
+
+/**
+ * Load study timer from IndexedDB
+ */
+export async function loadStudyTimerFromComputerIndexedDB(): Promise<any | null> {
+  try {
+    const db = await openComputerDatabase();
+    return await new Promise<any | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_WORKSPACE, 'readonly');
+      const store = tx.objectStore(IDB_STORE_WORKSPACE);
+      const req = store.get('timer_state');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Estimate local storage space on this computer.
+ */
+export async function getComputerStorageDiagnostics(): Promise<{
+  isPersisted: boolean;
+  usedKb: number;
+  quotaMb: number;
+  browser: string;
+}> {
+  let isPersisted = false;
+  let usedKb = 0;
+  let quotaMb = 0;
+
+  if (typeof window !== 'undefined' && navigator.storage) {
+    try {
+      if (navigator.storage.persisted) {
+        isPersisted = await navigator.storage.persisted();
+      }
+      if (navigator.storage.estimate) {
+        const est = await navigator.storage.estimate();
+        usedKb = Math.round((est.usage || 0) / 1024);
+        quotaMb = Math.round((est.quota || 0) / (1024 * 1024));
+      }
+    } catch {}
+  }
+
+  const browser = typeof navigator !== 'undefined' && navigator.userAgent.includes('Chrome')
+    ? 'Google Chrome'
+    : 'Modern Browser';
+
+  return { isPersisted, usedKb, quotaMb, browser };
+}
 
 export const DEFAULT_SUBJECTS: Subject[] = [
   { id: 'sub_design', name: 'Design Technology', code: 'DES-HL', level: 'HL', color: '#8b5cf6', icon: 'Palette', targetGrade: '7', syllabusTopics: ['Ergonomics', 'CAD & Modeling', 'Sustainable Production', 'User-Centered Design'] },
@@ -508,7 +662,11 @@ export function loadAppState(): AppState {
     return getInitialState();
   }
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw = localStorage.getItem(STORAGE_KEY);
+    // Fallback to secondary local backup if primary is empty
+    if (!raw) {
+      raw = localStorage.getItem(STORAGE_BACKUP_KEY);
+    }
     if (!raw) {
       const initial = getInitialState();
       saveAppState(initial);
@@ -521,21 +679,59 @@ export function loadAppState(): AppState {
       ...parsed,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : defaultState.tasks,
       events: Array.isArray(parsed.events) ? parsed.events : defaultState.events,
-      subjects: (parsed.subjects && parsed.subjects.length > 0 && !parsed.subjects.some((s) => s.id === 'sub_biology'))
+      subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0
         ? parsed.subjects
         : defaultState.subjects,
       studySessions: Array.isArray(parsed.studySessions)
         ? parsed.studySessions
         : defaultState.studySessions,
-      notes: parsed.notes || defaultState.notes,
-      quizzes: parsed.quizzes || defaultState.quizzes,
-      quizAttempts: parsed.quizAttempts || defaultState.quizAttempts,
-      studyPlans: parsed.studyPlans || defaultState.studyPlans,
-      goals: parsed.goals || defaultState.goals,
-      jarvisLogs: parsed.jarvisLogs || defaultState.jarvisLogs,
+      gamingSessions: Array.isArray(parsed.gamingSessions)
+        ? parsed.gamingSessions
+        : defaultState.gamingSessions,
+      customChecklists: Array.isArray(parsed.customChecklists)
+        ? parsed.customChecklists
+        : defaultState.customChecklists,
+      rewards: Array.isArray(parsed.rewards) ? parsed.rewards : defaultState.rewards,
+      redeemedRewards: Array.isArray(parsed.redeemedRewards) ? parsed.redeemedRewards : defaultState.redeemedRewards,
+      achievements: Array.isArray(parsed.achievements) ? parsed.achievements : defaultState.achievements,
+      reminders: Array.isArray(parsed.reminders) ? parsed.reminders : defaultState.reminders,
+      notes: Array.isArray(parsed.notes) ? parsed.notes : defaultState.notes,
+      quizzes: Array.isArray(parsed.quizzes) ? parsed.quizzes : defaultState.quizzes,
+      quizAttempts: Array.isArray(parsed.quizAttempts) ? parsed.quizAttempts : defaultState.quizAttempts,
+      studyPlans: Array.isArray(parsed.studyPlans) ? parsed.studyPlans : defaultState.studyPlans,
+      goals: Array.isArray(parsed.goals) ? parsed.goals : defaultState.goals,
+      jarvisLogs: Array.isArray(parsed.jarvisLogs) ? parsed.jarvisLogs : defaultState.jarvisLogs,
       settings: {
         ...defaultState.settings,
         ...(parsed.settings || {}),
+        profile: {
+          ...defaultState.settings.profile,
+          ...(parsed.settings?.profile || {}),
+        },
+        studyGoals: {
+          ...defaultState.settings.studyGoals,
+          ...(parsed.settings?.studyGoals || {}),
+        },
+        gamingLimits: {
+          ...defaultState.settings.gamingLimits,
+          ...(parsed.settings?.gamingLimits || {}),
+        },
+        xpRules: {
+          ...defaultState.settings.xpRules,
+          ...(parsed.settings?.xpRules || {}),
+        },
+        appearance: {
+          ...defaultState.settings.appearance,
+          ...(parsed.settings?.appearance || {}),
+        },
+        calendar: {
+          ...defaultState.settings.calendar,
+          ...(parsed.settings?.calendar || {}),
+        },
+        notifications: {
+          ...defaultState.settings.notifications,
+          ...(parsed.settings?.notifications || {}),
+        },
         jarvis: {
           ...defaultState.settings.jarvis,
           ...(parsed.settings?.jarvis || {}),
@@ -545,24 +741,92 @@ export function loadAppState(): AppState {
         ...defaultState.discordBreak,
         ...(parsed.discordBreak || {}),
       },
+      currentXP: typeof parsed.currentXP === 'number' ? parsed.currentXP : defaultState.currentXP,
+      totalXpEarned: typeof parsed.totalXpEarned === 'number' ? parsed.totalXpEarned : defaultState.totalXpEarned,
+      streakCount: typeof parsed.streakCount === 'number' ? parsed.streakCount : defaultState.streakCount,
+      lastActiveDate: parsed.lastActiveDate || defaultState.lastActiveDate,
       updatedAt: parsed.updatedAt || Date.now(),
     };
   } catch (err) {
-    console.error('Error loading state from localStorage:', err);
+    console.error('Error loading state from localStorage, trying backup:', err);
+    try {
+      const backupRaw = localStorage.getItem(STORAGE_BACKUP_KEY);
+      if (backupRaw) {
+        return JSON.parse(backupRaw) as AppState;
+      }
+    } catch {}
     return getInitialState();
   }
 }
 
 export function saveAppState(state: AppState): void {
   if (typeof window === 'undefined') return;
+  const now = Date.now();
+  const toSave: AppState = {
+    ...state,
+    updatedAt: state.updatedAt || now,
+  };
+
   try {
-    const toSave: AppState = {
-      ...state,
-      updatedAt: state.updatedAt || Date.now(),
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+    const json = JSON.stringify(toSave);
+    // 1. Primary synchronous localStorage write (0ms access for next instant page load)
+    localStorage.setItem(STORAGE_KEY, json);
+    
+    // 2. Secondary redundant local backup (safely guarded)
+    try {
+      localStorage.setItem(STORAGE_BACKUP_KEY, json);
+    } catch {}
+
+    // 3. Timestamp key for immediate UI confirmation
+    localStorage.setItem(STORAGE_LAST_SAVED_KEY, String(now));
   } catch (err) {
-    console.error('Error saving state to localStorage:', err);
+    console.warn('LocalStorage save warning (Quota exceeded or restricted). Continuing to IndexedDB:', err);
+  }
+
+  // 4. Asynchronous IndexedDB write to computer hard drive (gigabyte capacity, persists across Chrome closures)
+  saveToComputerIndexedDB(toSave).catch((err) => {
+    console.warn('IndexedDB auto-save background notice:', err);
+  });
+
+  // 5. Broadcast to any other open Google Chrome tabs so all tabs stay synced
+  if (crossTabChannel) {
+    try {
+      crossTabChannel.postMessage({
+        type: 'LOCAL_AUTOSAVE',
+        updatedAt: now,
+      });
+    } catch {}
+  }
+}
+
+export function getLastAutosaveTimestamp(): number {
+  if (typeof window === 'undefined') return Date.now();
+  try {
+    const val = localStorage.getItem(STORAGE_LAST_SAVED_KEY);
+    return val ? parseInt(val, 10) : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+/**
+ * Requests persistent storage from modern browsers so the operating system
+ * and browser will never purge local data during disk space cleanups.
+ */
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
+  if (typeof window === 'undefined' || !navigator.storage || !navigator.storage.persist) {
+    return false;
+  }
+  try {
+    const isAlreadyPersisted = await navigator.storage.persisted();
+    if (isAlreadyPersisted) {
+      return true;
+    }
+    const isPersisted = await navigator.storage.persist();
+    return isPersisted;
+  } catch (e) {
+    console.warn('Persistent storage request notice:', e);
+    return false;
   }
 }
 

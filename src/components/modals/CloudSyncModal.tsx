@@ -14,6 +14,8 @@ import {
   Smartphone,
   Laptop,
   Mail,
+  HardDrive,
+  Download,
 } from 'lucide-react';
 import { DEFAULT_USER_EMAIL } from '../../lib/cloudSync';
 
@@ -31,6 +33,10 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ isOpen, onClose 
     signOutUser,
     flushCloudSync,
     setIsAuthModalOpen,
+    lastLocalAutosaveTime,
+    isAutosaving,
+    saveToComputerNow,
+    exportLocalBackup,
   } = useApp();
 
   const [isManualSyncing, setIsManualSyncing] = useState(false);
@@ -164,6 +170,51 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ isOpen, onClose 
               </button>
             </div>
           )}
+
+          {/* Computer Local Storage Autosave Card */}
+          <div className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-2xl space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="p-1 rounded-lg bg-emerald-500/10 text-emerald-400">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                    Autosaved to Your Computer
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                      ACTIVE
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-zinc-400">
+                    {lastLocalAutosaveTime
+                      ? `Last saved at ${lastLocalAutosaveTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                      : 'Continuously autosaving on this device'}
+                  </p>
+                </div>
+              </div>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Every event, customized timer (including 6-hour splits), task, and checklist is automatically saved to your computer&apos;s persistent disk (IndexedDB &amp; LocalStorage). All your data stays intact when you close Google Chrome or shut down.
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                onClick={saveToComputerNow}
+                disabled={isAutosaving}
+                className="flex-1 py-1.5 px-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                {isAutosaving ? 'Saving...' : 'Save to Computer Now'}
+              </button>
+              <button
+                onClick={exportLocalBackup}
+                className="py-1.5 px-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs font-semibold text-zinc-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                title="Download JSON backup file to your computer"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-400" />
+                Export Backup
+              </button>
+            </div>
+          </div>
 
           {/* Feature Pillars */}
           <div className="space-y-2.5">

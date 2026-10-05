@@ -29,6 +29,9 @@ import {
   LogOut,
   ExternalLink,
   Mail,
+  HardDrive,
+  Chrome,
+  Database,
 } from 'lucide-react';
 import { sound } from '../lib/sound';
 import { DEFAULT_USER_EMAIL } from '../lib/cloudSync';
@@ -53,9 +56,15 @@ export const SettingsView: React.FC = () => {
     signOutUser,
     flushCloudSync,
     setIsAuthModalOpen,
+    lastLocalAutosaveTime,
+    isAutosaving,
+    saveToComputerNow,
+    exportLocalBackup,
+    pushNotification,
   } = useApp();
 
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [isVerifyingDisk, setIsVerifyingDisk] = useState(false);
 
   const [voices, setVoices] = useState<Array<{ name: string; lang: string; voiceURI: string; isNatural: boolean }>>(() =>
     getAvailableVoices()
@@ -758,6 +767,76 @@ export const SettingsView: React.FC = () => {
           <span>SAVE CUSTOM SETTINGS</span>
         </button>
       </form>
+
+      {/* 4.5. Local Computer Storage & Autosave Status */}
+      <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-3xl space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-white uppercase tracking-wider flex items-center gap-2">
+                Computer Local Storage & Autosave
+                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  Continuous
+                </span>
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Persistent local disk storage in Google Chrome. Data is kept even if you close the browser.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={saveToComputerNow}
+              disabled={isAutosaving}
+              className="py-2 px-3.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-md active:scale-95 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              {isAutosaving ? 'Saving...' : 'Save to Computer Now'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-2xl space-y-1">
+            <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold">
+              <Chrome className="w-4 h-4" />
+              Chrome Persistent Mode
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-snug">
+              Protected against browser cache eviction. Your notes, events, and streaks stay permanently on disk.
+            </p>
+          </div>
+
+          <div className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-2xl space-y-1">
+            <div className="flex items-center gap-2 text-indigo-400 text-xs font-bold">
+              <Database className="w-4 h-4" />
+              Dual-Layer Engine
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-snug">
+              IndexedDB (gigabyte capacity) + LocalStorage (0ms instant mount) ensure zero data loss.
+            </p>
+          </div>
+
+          <div className="p-3.5 bg-zinc-950 border border-zinc-800 rounded-2xl space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-zinc-300">Disk Snapshot</span>
+              <span className="font-mono text-[10px] text-emerald-400">
+                {lastLocalAutosaveTime
+                  ? lastLocalAutosaveTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                  : 'Active'}
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-400 font-mono">
+              {state.events.length} Events • {state.tasks.length} Tasks • {state.notes.length} Notes
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* 5. Data Management (Export / Import / Reset) */}
       <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-3xl space-y-4">

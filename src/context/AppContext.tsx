@@ -33,6 +33,14 @@ import {
   saveAppState,
   getInitialState,
   DEFAULT_ACHIEVEMENTS,
+  STUDY_TIMER_STORAGE_KEY,
+  requestPersistentBrowserStorage,
+  getLastAutosaveTimestamp,
+  exportDataAsJSON,
+  loadFromComputerIndexedDB,
+  saveStudyTimerToComputerIndexedDB,
+  loadStudyTimerFromComputerIndexedDB,
+  getComputerStorageDiagnostics,
 } from '../lib/storage';
 import { getTodayString, addDays, formatMinutes } from '../lib/dateUtils';
 import { sound } from '../lib/sound';
@@ -229,6 +237,12 @@ interface AppContextType {
   setJarvisVoice: (voiceURI: string) => void;
   setJarvisCadence: (rate: number, pitch: number) => void;
 
+  // Local Computer Autosave & Persistence
+  lastLocalAutosaveTime: Date | null;
+  isAutosaving: boolean;
+  saveToComputerNow: () => void;
+  exportLocalBackup: () => void;
+
   // Settings & XP Actions
   awardXp: (amount: number, reason: string) => void;
   maintainStreak: (reason?: string) => void;
@@ -340,6 +354,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pendingActions: [],
   });
 
+  // Local Autosave Indicator State
+  const [lastLocalAutosaveTime, setLastLocalAutosaveTime] = useState<Date | null>(() => new Date(getLastAutosaveTimestamp()));
+  const [isAutosaving, setIsAutosaving] = useState<boolean>(false);
+
   // Default Multi-Block Session (3h Design + 2h Math AI + 1h English)
   const DEFAULT_SPLIT_BLOCKS: StudyBlock[] = useMemo(() => [
     { id: 'blk_def_1', subjectId: 'sub_design', durationMinutes: 180, notes: 'Design Technology: CAD, IA & Prototyping (3h)' },
@@ -347,14 +365,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     { id: 'blk_def_3', subjectId: 'sub_english', durationMinutes: 60, notes: 'English A: Paper 1 & Comparative Review (1h)' },
   ], []);
 
-  // Global Study Timer State
+  // Global Study Timer State - loaded from computer's localStorage to preserve custom 6h split configuration
   const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(STUDY_TIMER_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return {
+            ...parsed,
+            isActive: false, // ensure paused when reopened
+          };
+        }
+      } catch (e) {
+        console.warn('Could not parse local study timer config:', e);
+      }
+    }
     const totalSecs = (180 + 120 + 60) * 60;
     return {
       isActive: false,
       secondsRemaining: 25 * 60,
       initialDurationSeconds: 25 * 60,
-      selectedSubjectId: state.subjects[0]?.id || 'sub_math',
+      selectedSubjectId: state.subjects[0]?.id || 'sub_design',
       sessionNotes: '',
       presetMinutes: 25,
       isCustomMode: false,
@@ -373,6 +405,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   });
 
+  const studyTimerRef = useRef<StudyTimerState>(studyTimer);
+  studyTimerRef.current = studyTimer;
+
+  // 1. Asynchronously check computer IndexedDB for newer snapshot or if browser refreshed
+  useEffect(() => {
+    loadFromComputerIndexedDB().then((idbState) => {
+      if (idbState && idbState.updatedAt) {
+        setState((current) => {
+          const currentUpdated = current.updatedAt || 0;
+          if (idbState.updatedAt > currentUpdated) {
+            console.log('✓ Hydrated newer state from computer disk (IndexedDB)');
+            return idbState;
+          }
+          return current;
+        });
+      }
+    });
+
+    loadStudyTimerFromComputerIndexedDB().then((idbTimer) => {
+      if (idbTimer) {
+        setStudyTimer((prev) => ({
+          ...prev,
+          ...idbTimer,
+          isActive: false,
+        }));
+      }
+    });
+  }, []);
+
+  // 2. Real-time Cross-tab synchronization in Google Chrome
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+    try {
+      const channel = new BroadcastChannel('tyler_personal_computer_sync');
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'LOCAL_AUTOSAVE') {
+          const latestState = loadAppState();
+          if (latestState.updatedAt && (!stateRef.current.updatedAt || latestState.updatedAt > stateRef.current.updatedAt)) {
+            setState(latestState);
+            setLastLocalAutosaveTime(new Date());
+          }
+        }
+      };
+      return () => {
+        channel.close();
+      };
+    } catch {}
+  }, []);
+
+  // Persist study timer configuration to computer whenever changed
+  useEffect(() => {
+    const serializedTimer = {
+      ...studyTimer,
+      isActive: false, // always resume paused upon reload
+    };
+    try {
+      localStorage.setItem(STUDY_TIMER_STORAGE_KEY, JSON.stringify(serializedTimer));
+    } catch (e) {
+      console.error('Error saving study timer to localStorage:', e);
+    }
+    saveStudyTimerToComputerIndexedDB(serializedTimer).catch(() => {});
+  }, [studyTimer]);
+
+  // Request browser persistent storage on computer startup so browser won't evict data
+  useEffect(() => {
+    requestPersistentBrowserStorage().then((persisted) => {
+      if (persisted) {
+        console.log('✓ Persistent browser storage granted on this computer.');
+      }
+    });
+  }, []);
+
   // Keep selectedSubjectId aligned if subjects change and subject was removed
   useEffect(() => {
     if (!state.subjects.some((s) => s.id === studyTimer.selectedSubjectId) && state.subjects.length > 0) {
@@ -384,19 +488,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     sound.enabled = state.settings.appearance.soundEnabled;
 
-    // Immediately save state to localStorage so closing the tab NEVER loses data!
+    setIsAutosaving(true);
+    // Immediately save state to localStorage and IndexedDB so closing Google Chrome NEVER loses data!
     saveAppState(state);
+    setLastLocalAutosaveTime(new Date());
+
+    const timer = setTimeout(() => {
+      setIsAutosaving(false);
+    }, 450);
 
     // Debounced schedule save to Firebase Firestore
     cloudSync.scheduleSave(state);
+
+    return () => clearTimeout(timer);
   }, [state]);
 
-  // Flush on page unload / pagehide / visibilitychange to prevent any data loss when closing tab
+  // Flush on page unload / pagehide / visibilitychange / freeze to prevent any data loss when closing Chrome
   useEffect(() => {
     const handleFlush = () => {
       saveAppState(stateRef.current);
+      try {
+        localStorage.setItem(
+          STUDY_TIMER_STORAGE_KEY,
+          JSON.stringify({
+            ...studyTimerRef.current,
+            isActive: false,
+          })
+        );
+      } catch {}
+      saveStudyTimerToComputerIndexedDB({
+        ...studyTimerRef.current,
+        isActive: false,
+      }).catch(() => {});
       cloudSync.flushPendingSave();
     };
+
     window.addEventListener('beforeunload', handleFlush);
     window.addEventListener('pagehide', handleFlush);
     const handleVisibilityChange = () => {
@@ -405,11 +531,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('freeze', handleFlush);
 
     return () => {
       window.removeEventListener('beforeunload', handleFlush);
       window.removeEventListener('pagehide', handleFlush);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('freeze', handleFlush);
     };
   }, []);
 
@@ -469,12 +597,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const localUpdated = prev.updatedAt || 0;
           const remoteUpdated = remoteState.updatedAt || 0;
 
+          // If local machine state is strictly newer than what came from cloud,
+          // KEEP our local state and immediately push local state to cloud!
+          if (localUpdated > remoteUpdated && localUpdated - remoteUpdated > 1000) {
+            console.log('Local computer state is newer than cloud. Preserving local autosave.');
+            cloudSync.saveImmediate(prev);
+            return prev;
+          }
+
           // Merge events smartly:
           // Keep all remote events, but ALSO preserve any local events created on this device!
           const remoteEvents = Array.isArray(remoteState.events) ? remoteState.events : [];
           const localEvents = Array.isArray(prev.events) ? prev.events : [];
           const remoteEventIds = new Set(remoteEvents.map((e) => e.id));
-
           const mergedEvents = [...remoteEvents];
           for (const localEv of localEvents) {
             if (!remoteEventIds.has(localEv.id)) {
@@ -486,11 +621,76 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const remoteTasks = Array.isArray(remoteState.tasks) ? remoteState.tasks : [];
           const localTasks = Array.isArray(prev.tasks) ? prev.tasks : [];
           const remoteTaskIds = new Set(remoteTasks.map((t) => t.id));
-
           const mergedTasks = [...remoteTasks];
           for (const localTask of localTasks) {
             if (!remoteTaskIds.has(localTask.id)) {
               mergedTasks.push(localTask);
+            }
+          }
+
+          // Non-destructive merge for study sessions
+          const remoteSessions = Array.isArray(remoteState.studySessions) ? remoteState.studySessions : [];
+          const localSessions = Array.isArray(prev.studySessions) ? prev.studySessions : [];
+          const remoteSessionIds = new Set(remoteSessions.map((s) => s.id));
+          const mergedSessions = [...remoteSessions];
+          for (const localSess of localSessions) {
+            if (!remoteSessionIds.has(localSess.id)) {
+              mergedSessions.push(localSess);
+            }
+          }
+
+          // Non-destructive merge for study notes
+          const remoteNotes = Array.isArray(remoteState.notes) ? remoteState.notes : [];
+          const localNotes = Array.isArray(prev.notes) ? prev.notes : [];
+          const remoteNoteIds = new Set(remoteNotes.map((n) => n.id));
+          const mergedNotes = [...remoteNotes];
+          for (const localNote of localNotes) {
+            if (!remoteNoteIds.has(localNote.id)) {
+              mergedNotes.push(localNote);
+            }
+          }
+
+          // Non-destructive merge for custom checklists
+          const remoteChecklists = Array.isArray(remoteState.customChecklists) ? remoteState.customChecklists : [];
+          const localChecklists = Array.isArray(prev.customChecklists) ? prev.customChecklists : [];
+          const remoteChecklistIds = new Set(remoteChecklists.map((c) => c.id));
+          const mergedChecklists = [...remoteChecklists];
+          for (const localChk of localChecklists) {
+            if (!remoteChecklistIds.has(localChk.id)) {
+              mergedChecklists.push(localChk);
+            }
+          }
+
+          // Non-destructive merge for reminders
+          const remoteReminders = Array.isArray(remoteState.reminders) ? remoteState.reminders : [];
+          const localReminders = Array.isArray(prev.reminders) ? prev.reminders : [];
+          const remoteReminderIds = new Set(remoteReminders.map((r) => r.id));
+          const mergedReminders = [...remoteReminders];
+          for (const localRem of localReminders) {
+            if (!remoteReminderIds.has(localRem.id)) {
+              mergedReminders.push(localRem);
+            }
+          }
+
+          // Non-destructive merge for goals
+          const remoteGoals = Array.isArray(remoteState.goals) ? remoteState.goals : [];
+          const localGoals = Array.isArray(prev.goals) ? prev.goals : [];
+          const remoteGoalIds = new Set(remoteGoals.map((g) => g.id));
+          const mergedGoals = [...remoteGoals];
+          for (const localGoal of localGoals) {
+            if (!remoteGoalIds.has(localGoal.id)) {
+              mergedGoals.push(localGoal);
+            }
+          }
+
+          // Non-destructive merge for quizzes
+          const remoteQuizzes = Array.isArray(remoteState.quizzes) ? remoteState.quizzes : [];
+          const localQuizzes = Array.isArray(prev.quizzes) ? prev.quizzes : [];
+          const remoteQuizIds = new Set(remoteQuizzes.map((q) => q.id));
+          const mergedQuizzes = [...remoteQuizzes];
+          for (const localQuiz of localQuizzes) {
+            if (!remoteQuizIds.has(localQuiz.id)) {
+              mergedQuizzes.push(localQuiz);
             }
           }
 
@@ -499,19 +699,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...remoteState,
             events: mergedEvents.length > 0 ? mergedEvents : localEvents,
             tasks: mergedTasks.length > 0 ? mergedTasks : localTasks,
-            customChecklists: remoteState.customChecklists || prev.customChecklists,
-            subjects: remoteState.subjects || prev.subjects,
-            games: remoteState.games || prev.games,
-            studySessions: remoteState.studySessions || prev.studySessions,
+            studySessions: mergedSessions.length > 0 ? mergedSessions : localSessions,
+            notes: mergedNotes.length > 0 ? mergedNotes : localNotes,
+            customChecklists: mergedChecklists.length > 0 ? mergedChecklists : localChecklists,
+            reminders: mergedReminders.length > 0 ? mergedReminders : localReminders,
+            goals: mergedGoals.length > 0 ? mergedGoals : localGoals,
+            quizzes: mergedQuizzes.length > 0 ? mergedQuizzes : localQuizzes,
+            subjects: remoteState.subjects && remoteState.subjects.length > 0 ? remoteState.subjects : prev.subjects,
+            games: remoteState.games && remoteState.games.length > 0 ? remoteState.games : prev.games,
             gamingSessions: remoteState.gamingSessions || prev.gamingSessions,
             rewards: remoteState.rewards || prev.rewards,
             redeemedRewards: remoteState.redeemedRewards || prev.redeemedRewards,
             achievements: remoteState.achievements || prev.achievements,
-            reminders: remoteState.reminders || prev.reminders,
-            notes: remoteState.notes || prev.notes,
-            quizzes: remoteState.quizzes || prev.quizzes,
             studyPlans: remoteState.studyPlans || prev.studyPlans,
-            goals: remoteState.goals || prev.goals,
+            currentXP: Math.max(prev.currentXP || 0, remoteState.currentXP || 0),
+            totalXpEarned: Math.max(prev.totalXpEarned || 0, remoteState.totalXpEarned || 0),
+            streakCount: Math.max(prev.streakCount || 0, remoteState.streakCount || 0),
             settings: {
               ...prev.settings,
               ...(remoteState.settings || {}),
@@ -523,11 +726,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAt: Math.max(localUpdated, remoteUpdated, Date.now()),
           };
 
-          // Immediately save resolved state to local storage
+          // Immediately save resolved state to computer local storage & IndexedDB
           saveAppState(resolvedState);
 
-          // If local had events or tasks that were not yet in the cloud, immediately push to cloud!
-          if (mergedEvents.length > remoteEvents.length || mergedTasks.length > remoteTasks.length) {
+          // If local had items not yet in cloud, push to cloud
+          const hasLocalAdditions =
+            mergedEvents.length > remoteEvents.length ||
+            mergedTasks.length > remoteTasks.length ||
+            mergedSessions.length > remoteSessions.length ||
+            mergedNotes.length > remoteNotes.length;
+
+          if (hasLocalAdditions) {
             cloudSync.saveImmediate(resolvedState);
           }
 
@@ -3231,8 +3440,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.settings.jarvis, updateSettings]
   );
 
+  const saveToComputerNow = useCallback(() => {
+    setIsAutosaving(true);
+    saveAppState(stateRef.current);
+    try {
+      localStorage.setItem(
+        STUDY_TIMER_STORAGE_KEY,
+        JSON.stringify({
+          ...studyTimerRef.current,
+          isActive: false,
+        })
+      );
+    } catch {}
+    setLastLocalAutosaveTime(new Date());
+    setTimeout(() => {
+      setIsAutosaving(false);
+    }, 400);
+
+    pushNotification({
+      type: 'info',
+      title: 'Autosaved to Computer',
+      subtitle: 'Your workspace, tasks, events, and timer are safely saved.',
+      icon: 'CheckCircle2',
+      badgeText: 'LOCAL STORAGE',
+      duration: 2500,
+    });
+  }, [pushNotification]);
+
+  const exportLocalBackup = useCallback(() => {
+    exportDataAsJSON(stateRef.current);
+    pushNotification({
+      type: 'info',
+      title: 'Backup Downloaded',
+      subtitle: 'A full JSON backup file has been saved to your computer downloads.',
+      icon: 'Download',
+      badgeText: 'BACKUP',
+      duration: 3000,
+    });
+  }, [pushNotification]);
+
   const value = {
     state,
+    lastLocalAutosaveTime,
+    isAutosaving,
+    saveToComputerNow,
+    exportLocalBackup,
     levelInfo,
     todayTasks,
     upcomingEvents,

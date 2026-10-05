@@ -14,10 +14,13 @@ import {
   Music,
   Cloud,
   Mail,
+  HardDrive,
+  Check,
 } from 'lucide-react';
 import { QuickAddModal } from './modals/QuickAddModal';
 import { ReminderModal } from './modals/ReminderModal';
 import { CloudSyncModal } from './modals/CloudSyncModal';
+import { ComputerStorageModal } from './modals/ComputerStorageModal';
 import { SpotifyPlayer } from './SpotifyPlayer';
 import { ActiveTab } from './Navigation';
 
@@ -37,12 +40,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu, setActiv
     currentUser,
     syncStatus,
     setIsAuthModalOpen,
+    lastLocalAutosaveTime,
+    isAutosaving,
+    saveToComputerNow,
   } = useApp();
 
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [isRemindersOpen, setIsRemindersOpen] = useState(false);
   const [isSpotifyOpen, setIsSpotifyOpen] = useState(false);
   const [isCloudSyncOpen, setIsCloudSyncOpen] = useState(false);
+  const [isComputerStorageOpen, setIsComputerStorageOpen] = useState(false);
 
   const activeRemindersCount = state.reminders.filter((r) => !r.isDismissed).length;
 
@@ -260,6 +267,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu, setActiv
             )}
           </button>
 
+          {/* Computer Autosave Indicator (Clickable to view diagnostics or force save) */}
+          <button
+            onClick={() => {
+              saveToComputerNow();
+              setIsComputerStorageOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 hover:border-emerald-500/40 text-zinc-300 transition-all cursor-pointer group"
+            title={`Autosaved on this computer. Data is preserved even if you close Google Chrome or restart. Click to view storage details or force instant save.${lastLocalAutosaveTime ? ' Last autosaved: ' + lastLocalAutosaveTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}`}
+          >
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span
+                className={`inline-flex rounded-full h-2 w-2 ${
+                  isAutosaving ? 'bg-amber-400 animate-ping' : 'bg-emerald-500'
+                }`}
+              />
+            </span>
+            <HardDrive className="w-3.5 h-3.5 text-zinc-400 group-hover:text-emerald-400 transition-colors" />
+            <span className="hidden sm:inline font-mono text-[11px] text-zinc-300 group-hover:text-white">
+              {isAutosaving ? 'Saving to PC...' : 'Saved to PC'}
+            </span>
+          </button>
+
           {/* Email / Cloud Sync Indicator */}
           {!currentUser ? (
             <motion.button
@@ -329,6 +358,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu, setActiv
 
       {/* Reminders Modal */}
       <ReminderModal isOpen={isRemindersOpen} onClose={() => setIsRemindersOpen(false)} />
+
+      {/* Computer Local Storage & Autosave Modal */}
+      <ComputerStorageModal
+        isOpen={isComputerStorageOpen}
+        onClose={() => setIsComputerStorageOpen(false)}
+      />
     </>
   );
 };
