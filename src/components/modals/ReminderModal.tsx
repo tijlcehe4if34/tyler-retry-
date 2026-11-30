@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PriorityLevel } from '../../types';
-import { getTodayString, formatTimeDisplay } from '../../lib/dateUtils';
+import { getTodayString, formatTimeDisplay, formatMinutes } from '../../lib/dateUtils';
 import { sound } from '../../lib/sound';
 import {
   X,
@@ -39,6 +39,8 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({ isOpen, onClose })
     notificationPermission,
     requestNotificationPermission,
     testEventNotification,
+    examStudyAnalysis,
+    triggerExamStudyReminderNow,
     speakJarvisText,
   } = useApp();
 
@@ -271,15 +273,67 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({ isOpen, onClose })
                 </div>
               </div>
 
-              {/* Test Button */}
-              <button
-                type="button"
-                onClick={testEventNotification}
-                className="w-full py-3 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-[0.98] border border-zinc-700 text-zinc-100 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:border-amber-400/50"
-              >
-                <Play className="w-4 h-4 text-amber-400 fill-amber-400" />
-                Send Test Event Notification Now
-              </button>
+              {/* Exam-Driven Study Session Reminders */}
+              <div className="p-4 rounded-xl border border-rose-500/30 bg-zinc-950/70 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-rose-300">
+                      Exam Study Gap Alerts
+                    </p>
+                    <p className="text-[10px] text-zinc-400">
+                      {examStudyAnalysis.nextExam
+                        ? `${examStudyAnalysis.nextExam.shortLabel} (${examStudyAnalysis.nextExam.daysUntil}d) • #1 Gap: ${examStudyAnalysis.topPrioritySubject?.subject.name || 'All caught up'}`
+                        : 'Reminds you to study highest-gap subjects'}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={notifSettings.examStudyRemindersEnabled !== false}
+                    onChange={(e) =>
+                      handleUpdateNotif({ examStudyRemindersEnabled: e.target.checked })
+                    }
+                    className="rounded bg-zinc-800 border-zinc-700 text-rose-500 focus:ring-0 w-4 h-4 cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+                  <span className="text-[11px] text-zinc-400">Daily study alert time:</span>
+                  <input
+                    type="time"
+                    value={notifSettings.examStudyReminderTime || '16:00'}
+                    onChange={(e) =>
+                      handleUpdateNotif({ examStudyReminderTime: e.target.value })
+                    }
+                    className="px-2.5 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-xs font-mono text-white focus:outline-none focus:border-rose-500"
+                  />
+                </div>
+
+                {examStudyAnalysis.topPrioritySubject && (
+                  <p className="text-[11px] font-mono text-zinc-300 bg-zinc-900/80 p-2 rounded-lg border border-zinc-800">
+                    Top priority: <span className="text-rose-300 font-bold">{examStudyAnalysis.topPrioritySubject.subject.name}</span> ({formatMinutes(examStudyAnalysis.topPrioritySubject.gapMinutes)} gap)
+                  </p>
+                )}
+              </div>
+
+              {/* Test Buttons */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={triggerExamStudyReminderNow}
+                  className="py-2.5 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 active:scale-[0.98] border border-rose-500/40 text-rose-200 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-rose-400" />
+                  Send Exam Study Alert
+                </button>
+                <button
+                  type="button"
+                  onClick={testEventNotification}
+                  className="py-2.5 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-[0.98] border border-zinc-700 text-zinc-100 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md hover:border-amber-400/50"
+                >
+                  <Play className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                  Test Event Alert
+                </button>
+              </div>
             </div>
           )}
 

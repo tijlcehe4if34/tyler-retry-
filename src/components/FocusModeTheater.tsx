@@ -22,8 +22,18 @@ import {
   Music,
   ArrowRight,
   Layers,
+  Star,
 } from 'lucide-react';
-import { formatSecondsToHMS, formatMinutes } from '../lib/dateUtils';
+import { formatSecondsToHMS, formatStopwatchHMS, formatMinutes } from '../lib/dateUtils';
+import { Subject } from '../types';
+
+const GENERAL_SUBJECT: Subject = {
+  id: 'sub_general',
+  name: 'Any / General',
+  code: 'OPEN',
+  color: '#10b981',
+  icon: 'Clock',
+};
 
 export const FocusModeTheater: React.FC = () => {
   const {
@@ -41,6 +51,7 @@ export const FocusModeTheater: React.FC = () => {
     skipToNextBlock,
     setCurrentBlockIndex,
     setSessionMode,
+    toggleStarSubject,
     applySplitPreset,
   } = useApp();
 
@@ -50,14 +61,14 @@ export const FocusModeTheater: React.FC = () => {
   const [isAmbientMenuOpen, setIsAmbientMenuOpen] = useState(false);
   const [isSpotifyDockOpen, setIsSpotifyDockOpen] = useState(false);
 
+  const allSelectableSubjects: Subject[] = [GENERAL_SUBJECT, ...state.subjects];
+
   const selectedSubject =
-    state.subjects.find((s) => s.id === studyTimer.selectedSubjectId) ||
-    state.subjects[0] || {
-      id: 'sub_general',
-      name: 'General Study',
-      color: '#6366f1',
-      icon: 'BookOpen',
-    };
+    studyTimer.selectedSubjectId === 'sub_general'
+      ? GENERAL_SUBJECT
+      : state.subjects.find((s) => s.id === studyTimer.selectedSubjectId) ||
+        state.subjects[0] ||
+        GENERAL_SUBJECT;
 
   // Keyboard shortcut listeners within theater
   useEffect(() => {
@@ -100,34 +111,42 @@ export const FocusModeTheater: React.FC = () => {
     sound.setAmbientVolume(vol);
   };
 
-  // Format Time (HH:MM:SS if >= 1 hour, else MM:SS)
-  const timeFormatted =
-    studyTimer.secondsRemaining >= 3600
-      ? formatSecondsToHMS(studyTimer.secondsRemaining)
-      : `${String(Math.floor(studyTimer.secondsRemaining / 60)).padStart(2, '0')}:${String(
-          studyTimer.secondsRemaining % 60
-        ).padStart(2, '0')}`;
+  const isSplitMode = studyTimer.sessionMode === 'split';
+  const isStopwatchMode = studyTimer.sessionMode === 'stopwatch';
+  const stopwatchElapsed = studyTimer.stopwatchElapsedSeconds || 0;
+
+  // Format Time (Stopwatch HH:MM:SS or Countdown HH:MM:SS / MM:SS)
+  const timeFormatted = isStopwatchMode
+    ? formatStopwatchHMS(stopwatchElapsed)
+    : studyTimer.secondsRemaining >= 3600
+    ? formatSecondsToHMS(studyTimer.secondsRemaining)
+    : `${String(Math.floor(studyTimer.secondsRemaining / 60)).padStart(2, '0')}:${String(
+        studyTimer.secondsRemaining % 60
+      ).padStart(2, '0')}`;
 
   // Active block info if in split session mode
-  const isSplitMode = studyTimer.sessionMode === 'split';
   const blocks = studyTimer.blocks || [];
-  const currentBlock = blocks[studyTimer.currentBlockIndex] || blocks[0];
 
   // Progress calculations
-  const progressPercent =
-    studyTimer.initialDurationSeconds > 0
-      ? Math.round(
-          ((studyTimer.initialDurationSeconds - studyTimer.secondsRemaining) /
-            studyTimer.initialDurationSeconds) *
-            100
-        )
-      : 0;
+  const progressPercent = isStopwatchMode
+    ? Math.round(((stopwatchElapsed % 60) / 60) * 100)
+    : studyTimer.initialDurationSeconds > 0
+    ? Math.round(
+        ((studyTimer.initialDurationSeconds - studyTimer.secondsRemaining) /
+          studyTimer.initialDurationSeconds) *
+          100
+      )
+    : 0;
 
   const xpPer25 = state.settings.xpRules.xpPer25MinStudy || 10;
-  const estimatedXp = Math.max(
-    5,
-    Math.round((studyTimer.initialDurationSeconds / (25 * 60)) * xpPer25)
-  );
+  const estimatedXp = isStopwatchMode
+    ? stopwatchElapsed >= 5
+      ? Math.max(5, Math.round((Math.max(1, Math.round(stopwatchElapsed / 60)) / 25) * xpPer25))
+      : 0
+    : Math.max(
+        5,
+        Math.round((studyTimer.initialDurationSeconds / (25 * 60)) * xpPer25)
+      );
 
   if (!isFocusMode) return null;
 
@@ -174,31 +193,49 @@ export const FocusModeTheater: React.FC = () => {
 
             {/* Subject Dropdown Menu */}
             {isSubjectDropdownOpen && (
-              <div className="absolute top-full mt-2 left-0 w-64 bg-zinc-900 border border-zinc-800 rounded-2xl p-2 shadow-2xl z-50 space-y-1 animate-in fade-in zoom-in-95 duration-150">
+              <div className="absolute top-full mt-2 left-0 w-72 bg-zinc-900 border border-zinc-800 rounded-2xl p-2 shadow-2xl z-50 space-y-1 animate-in fade-in zoom-in-95 duration-150">
                 <p className="text-[10px] uppercase font-bold text-zinc-500 px-3 py-1 tracking-wider">
-                  Select Subject
+                  Select Subject (★ Star Favorites)
                 </p>
-                {state.subjects.map((sub) => (
-                  <button
-                    key={sub.id}
-                    onClick={() => {
-                      sound.playClick();
-                      setStudySubjectId(sub.id);
-                      setIsSubjectDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all text-left ${
-                      sub.id === selectedSubject.id
-                        ? 'bg-zinc-800 text-white'
-                        : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
-                    }`}
-                  >
+                {allSelectableSubjects.map((sub) => {
+                  const isStarred = (studyTimer.starredSubjectIds || []).includes(sub.id);
+                  return (
                     <div
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: sub.color }}
-                    />
-                    <span className="truncate">{sub.name}</span>
-                  </button>
-                ))}
+                      key={sub.id}
+                      className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-xl transition-all ${
+                        sub.id === selectedSubject.id
+                          ? 'bg-zinc-800 text-white'
+                          : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playClick();
+                          setStudySubjectId(sub.id);
+                          setIsSubjectDropdownOpen(false);
+                        }}
+                        className="flex items-center gap-2.5 px-1 py-1 text-xs font-bold text-left flex-1 min-w-0 cursor-pointer"
+                      >
+                        <div
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: sub.color }}
+                        />
+                        <span className="truncate">{sub.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleStarSubject(sub.id)}
+                        className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                          isStarred ? 'text-amber-400' : 'text-zinc-600 hover:text-amber-300'
+                        }`}
+                        title={isStarred ? 'Unstar' : 'Star quick timer'}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -425,19 +462,25 @@ export const FocusModeTheater: React.FC = () => {
               />
             </svg>
 
-            {/* Monospace Countdown Digits */}
+            {/* Monospace Countdown / Stopwatch Digits */}
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
               <motion.span
                 key={timeFormatted}
                 initial={{ opacity: 0.9, y: -2 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="text-5xl sm:text-7xl md:text-8xl font-black font-mono tracking-tighter text-white drop-shadow-[0_0_35px_rgba(255,255,255,0.2)]"
+                className={`${
+                  isStopwatchMode ? 'text-4xl sm:text-6xl md:text-7xl' : 'text-5xl sm:text-7xl md:text-8xl'
+                } font-black font-mono tabular-nums tracking-tighter text-white drop-shadow-[0_0_35px_rgba(255,255,255,0.2)]`}
               >
                 {timeFormatted}
               </motion.span>
               <span className="text-xs sm:text-sm font-bold uppercase tracking-widest text-zinc-400 mt-2 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                {progressPercent}% Completed • +{estimatedXp} XP
+                {isStopwatchMode
+                  ? stopwatchElapsed >= 5
+                    ? `Stopwatch Elapsed · +${estimatedXp} XP`
+                    : 'Open Stopwatch · Counts Up'
+                  : `${progressPercent}% Completed · +${estimatedXp} XP`}
               </span>
             </div>
           </div>
@@ -514,7 +557,22 @@ export const FocusModeTheater: React.FC = () => {
           </div>
 
           {/* Quick Presets or Mode switcher */}
-          {!isSplitMode ? (
+          {isStopwatchMode ? (
+            <div className="flex items-center justify-center gap-2 flex-wrap pt-2">
+              <button
+                onClick={() => setSessionMode('single')}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 transition-colors cursor-pointer"
+              >
+                Switch to Countdown
+              </button>
+              <button
+                onClick={() => setSessionMode('split')}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 transition-colors cursor-pointer"
+              >
+                Switch to Split Marathon
+              </button>
+            </div>
+          ) : !isSplitMode ? (
             <div className="flex items-center justify-center gap-2 flex-wrap pt-2">
               {[15, 25, 45, 60, 90].map((mins) => {
                 const isCurrentPreset =
@@ -538,10 +596,17 @@ export const FocusModeTheater: React.FC = () => {
               })}
 
               <button
-                onClick={() => setSessionMode('split')}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 transition-colors"
+                onClick={() => setSessionMode('stopwatch')}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600/25 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/40 transition-colors cursor-pointer"
               >
-                ⚡ Switch to Split Marathon
+                Open Stopwatch
+              </button>
+
+              <button
+                onClick={() => setSessionMode('split')}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/50 transition-colors cursor-pointer"
+              >
+                Split Marathon
               </button>
             </div>
           ) : (
@@ -550,7 +615,13 @@ export const FocusModeTheater: React.FC = () => {
                 onClick={() => applySplitPreset('tyler_6h')}
                 className="px-3 py-1 rounded-xl text-[11px] font-bold bg-zinc-900 hover:bg-zinc-800 text-indigo-300 border border-indigo-500/30"
               >
-                ⚡ 6h Split (3h Design + 2h Math)
+                6h Split (3h Design + 2h Math)
+              </button>
+              <button
+                onClick={() => setSessionMode('stopwatch')}
+                className="px-3 py-1 rounded-xl text-[11px] font-bold bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-300 border border-emerald-500/30"
+              >
+                Open Stopwatch
               </button>
               <button
                 onClick={() => setSessionMode('single')}

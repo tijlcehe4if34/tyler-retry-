@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Task, CustomChecklist, PriorityLevel } from '../types';
-import { formatTimeDisplay, formatNiceDate, getTodayString } from '../lib/dateUtils';
+import { formatTimeDisplay, formatNiceDate, getTodayString, MONTH_OPTIONS, parseDateParts } from '../lib/dateUtils';
 import { TaskModal } from './modals/TaskModal';
 import {
   CheckSquare,
@@ -193,6 +193,8 @@ export const TasksView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'tasks' | 'custom_checklists'>('tasks');
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
+  const [filterMonth, setFilterMonth] = useState<string>('all'); // 'all' or '1'..'12'
+  const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
 
   // Task modal state
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
@@ -207,11 +209,23 @@ export const TasksView: React.FC = () => {
   const [newListAutoCalendar, setNewListAutoCalendar] = useState(true);
 
   const today = getTodayString();
+  const currentMonthNumber = parseDateParts(today).month;
+  const currentMonthInfo = MONTH_OPTIONS.find((m) => m.number === currentMonthNumber);
 
   // Filter tasks
   const filteredTasks = state.tasks.filter((t) => {
     if (filterCategory !== 'all' && t.category !== filterCategory) return false;
     if (filterPriority !== 'all' && t.priority !== filterPriority) return false;
+    if (filterMonth !== 'all') {
+      const targetMonth = Number(filterMonth);
+      const dueMonth = t.dueDate ? parseDateParts(t.dueDate).month : null;
+      const matchesDueMonth = dueMonth === targetMonth;
+      const matchesMonthlyRepeat =
+        t.repeatType === 'monthly' &&
+        (!t.repeatMonths?.length || t.repeatMonths.includes(targetMonth));
+      const matchesDaily = t.repeatType === 'daily';
+      if (!matchesDueMonth && !matchesMonthlyRepeat && !matchesDaily) return false;
+    }
     return true;
   });
 
@@ -249,7 +263,7 @@ export const TasksView: React.FC = () => {
               Tasks & Custom Checklists
             </h2>
             <p className="text-xs text-zinc-400">
-              Manage daily/weekly school tasks, recurring habits & custom routines
+              Manage daily/weekly/monthly school tasks, recurring habits & custom routines
             </p>
           </div>
         </div>
@@ -323,21 +337,60 @@ export const TasksView: React.FC = () => {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-zinc-400">Priority:</span>
-              {['all', 'high', 'medium', 'low'].map((p) => (
+            <div className="flex items-center gap-3 flex-wrap">
+              {/* Month Filter (All 12 months explicitly numbered 1 - 12) */}
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-zinc-400 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" /> Month:
+                </span>
+                <select
+                  aria-label="Filter tasks by month"
+                  value={filterMonth}
+                  onChange={(e) => setFilterMonth(e.target.value)}
+                  className="px-2.5 py-1 bg-zinc-950 border border-zinc-800 rounded-lg text-xs font-semibold text-white focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="all">All 12 Months</option>
+                  {MONTH_OPTIONS.map((m) => (
+                    <option key={m.number} value={String(m.number)}>
+                      Month {m.number} — {m.name}
+                    </option>
+                  ))}
+                </select>
                 <button
-                  key={p}
-                  onClick={() => setFilterPriority(p)}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg capitalize transition-colors ${
-                    filterPriority === p
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                  type="button"
+                  onClick={() =>
+                    setFilterMonth(
+                      filterMonth === String(currentMonthNumber)
+                        ? 'all'
+                        : String(currentMonthNumber)
+                    )
+                  }
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors border ${
+                    filterMonth === String(currentMonthNumber)
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-zinc-950 text-zinc-400 hover:text-white border-zinc-800'
                   }`}
                 >
-                  {p}
+                  This Month ({currentMonthNumber} - {currentMonthInfo?.short})
                 </button>
-              ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-zinc-400">Priority:</span>
+                {['all', 'high', 'medium', 'low'].map((p) => (
+                  <button
+                    key={p}
+                    onClick={() => setFilterPriority(p)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg capitalize transition-colors ${
+                      filterPriority === p
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -350,6 +403,7 @@ export const TasksView: React.FC = () => {
             ) : (
               filteredTasks.map((task) => {
                 const subject = getSubject(task.subjectId);
+                const dueMonthNum = task.dueDate ? parseDateParts(task.dueDate).month : null;
                 return (
                   <div
                     key={task.id}
@@ -418,7 +472,7 @@ export const TasksView: React.FC = () => {
                           {task.dueDate && (
                             <span className="flex items-center gap-1">
                               <Calendar className="w-3.5 h-3.5" />
-                              {formatNiceDate(task.dueDate)}
+                              {formatNiceDate(task.dueDate)} (Month {dueMonthNum})
                             </span>
                           )}
                           {task.time && (
@@ -430,7 +484,17 @@ export const TasksView: React.FC = () => {
                           {task.repeatType !== 'none' && (
                             <span className="flex items-center gap-1 text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded">
                               <Repeat className="w-3 h-3" />
-                              {task.repeatType === 'daily' ? 'Repeats Daily' : 'Weekly Routine'}
+                              {task.repeatType === 'daily'
+                                ? 'Repeats Daily'
+                                : task.repeatType === 'monthly'
+                                ? `Monthly (${
+                                    task.repeatMonths && task.repeatMonths.length > 0
+                                      ? task.repeatMonths
+                                          .map((m) => `${m}-${MONTH_OPTIONS[m - 1]?.short || m}`)
+                                          .join(', ')
+                                      : 'Every Month'
+                                  })`
+                                : 'Weekly Routine'}
                             </span>
                           )}
                         </div>
@@ -453,15 +517,26 @@ export const TasksView: React.FC = () => {
                         <Edit2 className="w-4 h-4" />
                       </button>
 
-                      <button
-                        onClick={() => {
-                          if (window.confirm('Delete this task?')) deleteTask(task.id);
-                        }}
-                        className="p-2 text-zinc-500 hover:text-rose-400 rounded-xl hover:bg-rose-500/10 transition-colors"
-                        title="Delete Task"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {confirmDeleteTaskId === task.id ? (
+                        <button
+                          onClick={() => {
+                            deleteTask(task.id);
+                            setConfirmDeleteTaskId(null);
+                          }}
+                          onBlur={() => setConfirmDeleteTaskId(null)}
+                          className="px-2.5 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 rounded-xl transition-colors"
+                        >
+                          Confirm
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteTaskId(task.id)}
+                          className="p-2 text-zinc-500 hover:text-rose-400 rounded-xl hover:bg-rose-500/10 transition-colors"
+                          title="Delete Task"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

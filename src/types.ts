@@ -2,7 +2,7 @@ export type PriorityLevel = 'urgent' | 'high' | 'medium' | 'low';
 
 export type TaskStatus = 'not_started' | 'in_progress' | 'completed';
 
-export type TaskRepeatType = 'none' | 'daily' | 'weekly' | 'custom';
+export type TaskRepeatType = 'none' | 'daily' | 'weekly' | 'monthly' | 'custom';
 
 export interface Task {
   id: string;
@@ -18,6 +18,8 @@ export interface Task {
   xpReward: number;
   repeatType: TaskRepeatType;
   repeatDays?: number[]; // 0 = Sunday, 1 = Monday, ... 6 = Saturday
+  repeatMonths?: number[]; // 1 = January ... 11 = November, 12 = December
+  repeatDayOfMonth?: number; // 1-31
   completed: boolean;
   completedDates?: string[]; // tracks historic completions for recurring tasks
   estimatedMinutes?: number;
@@ -155,10 +157,19 @@ export interface ReminderItem {
   isDismissed: boolean;
 }
 
+export interface GtecDiscordLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  note?: string;
+}
+
 export interface DiscordBreakState {
   startDate: string; // YYYY-MM-DD
   targetDays: number;
   checkIns: Record<string, boolean>; // key is YYYY-MM-DD
+  gtecWeekdays?: number[]; // 0 = Sun ... 6 = Sat
+  gtecDates?: Record<string, boolean>; // key is YYYY-MM-DD
+  gtecLogs?: GtecDiscordLog[];
   reflections?: { id: string; date: string; text?: string; note?: string; dayNumber?: number; mood?: string }[];
   history?: { date: string; checkedIn?: boolean; checked?: boolean }[];
 }
@@ -215,6 +226,9 @@ export interface AppSettings {
     notifyBeforeMinutes: number; // e.g. 5, 15, 30, 60
     soundAlert: boolean;
     voiceAnnounce: boolean;
+    examStudyRemindersEnabled?: boolean;
+    examStudyReminderTime?: string; // HH:mm e.g. '16:00'
+    examStudySnoozedUntil?: number;
   };
   jarvis: {
     wakeWordEnabled: boolean;
@@ -239,6 +253,32 @@ export interface StudyNote {
   keyTakeaways?: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type JournalMood = 'great' | 'good' | 'okay' | 'rough' | 'tired';
+
+export interface JournalEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  content: string;
+  mood?: JournalMood;
+  highlights?: string[]; // Stuff I did
+  tags?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type MicroHabitCategory = 'Focus' | 'Study' | 'Health' | 'Mindset' | 'Personal';
+
+export interface MicroHabit {
+  id: string;
+  title: string;
+  targetLabel?: string;
+  category?: MicroHabitCategory;
+  completedDates: string[]; // YYYY-MM-DD
+  autoCompleteOnTask?: boolean;
+  createdAt: string;
 }
 
 export interface QuizQuestion {
@@ -338,6 +378,8 @@ export interface AppState {
   discordBreak: DiscordBreakState;
   xpTransactions: XpTransaction[];
   notes: StudyNote[];
+  journalEntries?: JournalEntry[];
+  microHabits?: MicroHabit[];
   quizzes: Quiz[];
   quizAttempts: QuizAttempt[];
   studyPlans: StudyPlan[];
@@ -347,7 +389,11 @@ export interface AppState {
   currentXP: number;
   totalXpEarned: number;
   streakCount: number;
+  bestStreak?: number;
   lastActiveDate: string;
+  brokenStreakDates?: string[];
+  streakUpdatedAt?: number;
+  seededExams2027?: boolean;
   updatedAt?: number;
 }
 
@@ -359,6 +405,7 @@ export type GamifiedNotificationType =
   | 'study_complete'
   | 'reward_redeem'
   | 'discord_checkin'
+  | 'exam_study_reminder'
   | 'xp_gain'
   | 'info'
   | 'error'
@@ -374,6 +421,7 @@ export interface GamifiedNotification {
   streak?: number;
   level?: number;
   badgeText?: string;
+  subjectId?: string;
   timestamp: number;
   duration?: number;
 }

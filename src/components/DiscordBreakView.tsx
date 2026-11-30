@@ -1,37 +1,72 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { getTodayString, formatNiceDate } from '../lib/dateUtils';
+import { getTodayString, formatNiceDate, getDayOfWeekName, parseISODate } from '../lib/dateUtils';
+import { YearStreakTracker } from './YearStreakTracker';
 import {
   ShieldBan,
-  CheckCircle2,
   Sparkles,
   Award,
-  Flame,
   MessageSquare,
   Lock,
   Trophy,
   Calendar,
   Check,
   Send,
-  HeartHandshake,
+  Headphones,
+  Trash2,
 } from 'lucide-react';
+
+const WEEKDAYS = [
+  { index: 0, short: 'Sun', full: 'Sunday' },
+  { index: 1, short: 'Mon', full: 'Monday' },
+  { index: 2, short: 'Tue', full: 'Tuesday' },
+  { index: 3, short: 'Wed', full: 'Wednesday' },
+  { index: 4, short: 'Thu', full: 'Thursday' },
+  { index: 5, short: 'Fri', full: 'Friday' },
+  { index: 6, short: 'Sat', full: 'Saturday' },
+];
 
 export const DiscordBreakView: React.FC = () => {
   const {
     state,
     discordFreeDaysCount,
     isDiscordFreeToday,
+    isGtecDiscordDayToday,
+    gtecDiscordDatesCount,
     toggleDiscordCheckIn,
     addDiscordReflection,
+    toggleGtecWeekday,
+    toggleGtecDate,
   } = useApp();
 
   const [reflectionInput, setReflectionInput] = useState('');
+  const [gtecDateInput, setGtecDateInput] = useState(getTodayString());
+  const [gtecNoteInput, setGtecNoteInput] = useState('');
   const today = getTodayString();
 
   const totalGoalDays = state.discordBreak.targetDays || 30;
   const daysCompleted = discordFreeDaysCount;
   const daysRemaining = Math.max(0, totalGoalDays - daysCompleted);
   const progressPercent = Math.min(100, Math.round((daysCompleted / totalGoalDays) * 100));
+
+  const gtecWeekdays = state.discordBreak.gtecWeekdays || [];
+  const gtecDatesMap = state.discordBreak.gtecDates || {};
+  const gtecLogs = state.discordBreak.gtecLogs || [];
+
+  // Combine logged dates and gtecDatesMap sorted newest first
+  const loggedGtecDates = Array.from(
+    new Set([
+      ...Object.keys(gtecDatesMap).filter((d) => gtecDatesMap[d]),
+      ...gtecLogs.map((l) => l.date),
+    ])
+  ).sort((a, b) => b.localeCompare(a));
+
+  const handleLogGtecDate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gtecDateInput) return;
+    toggleGtecDate(gtecDateInput, gtecNoteInput.trim() || 'Used Discord for GTEC');
+    setGtecNoteInput('');
+  };
 
   const handleSendReflection = (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,6 +171,154 @@ export const DiscordBreakView: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {/* GTEC Discord Days Tracker */}
+      <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-3xl space-y-5 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-800/80 pb-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 shrink-0">
+              <Headphones className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <span>Days Using Discord for GTEC</span>
+                {isGtecDiscordDayToday && (
+                  <span className="text-[10px] font-mono font-bold uppercase text-cyan-300 bg-cyan-500/15 border border-cyan-500/30 px-2 py-0.5 rounded-md">
+                    GTEC Day Today
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Pick your recurring GTEC Discord weekdays or log specific dates — GTEC sessions are exempt from your Discord break.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => toggleGtecDate(today, gtecDatesMap[today] ? undefined : 'Used Discord for GTEC')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              gtecDatesMap[today]
+                ? 'bg-cyan-600/25 border border-cyan-500/50 text-cyan-200 hover:bg-cyan-600/35'
+                : 'bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200'
+            }`}
+          >
+            <Check className={`w-3.5 h-3.5 ${gtecDatesMap[today] ? 'text-cyan-300' : 'text-zinc-500'}`} />
+            <span>{gtecDatesMap[today] ? 'Used for GTEC Today' : 'Mark Today as GTEC Discord Day'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Weekly GTEC Schedule */}
+          <div className="lg:col-span-6 space-y-3 p-4 bg-zinc-950 border border-zinc-800 rounded-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                Weekly GTEC Discord Days
+              </span>
+              <span className="text-[11px] font-mono text-cyan-400 tabular-nums">
+                {gtecWeekdays.length > 0
+                  ? gtecWeekdays.map((d) => WEEKDAYS[d]?.short).join(', ')
+                  : 'None selected'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-7 gap-1.5">
+              {WEEKDAYS.map((day) => {
+                const active = gtecWeekdays.includes(day.index);
+                const isTodayWeekday = parseISODate(today).getDay() === day.index;
+                return (
+                  <button
+                    key={day.index}
+                    type="button"
+                    onClick={() => toggleGtecWeekday(day.index)}
+                    className={`py-2.5 rounded-xl border text-xs font-bold font-mono transition-all cursor-pointer flex flex-col items-center gap-0.5 ${
+                      active
+                        ? 'bg-cyan-600/25 border-cyan-500/60 text-cyan-200'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
+                    } ${isTodayWeekday ? 'ring-1 ring-amber-400/50' : ''}`}
+                    title={`Toggle ${day.full} as a GTEC Discord day`}
+                  >
+                    <span>{day.short}</span>
+                    {isTodayWeekday && (
+                      <span className="text-[8px] uppercase text-amber-400">Today</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Log Specific GTEC Date */}
+          <div className="lg:col-span-6 space-y-3 p-4 bg-zinc-950 border border-zinc-800 rounded-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                Log Specific GTEC Date ({gtecDiscordDatesCount} logged)
+              </span>
+            </div>
+
+            <form onSubmit={handleLogGtecDate} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="date"
+                value={gtecDateInput}
+                onChange={(e) => setGtecDateInput(e.target.value)}
+                className="px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                required
+              />
+              <input
+                type="text"
+                value={gtecNoteInput}
+                onChange={(e) => setGtecNoteInput(e.target.value)}
+                placeholder="Note (e.g. GTEC group call, workshop)..."
+                className="flex-1 px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-cyan-500"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Save Day
+              </button>
+            </form>
+
+            {loggedGtecDates.length > 0 ? (
+              <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto pt-1">
+                {loggedGtecDates.map((d) => {
+                  const logEntry = gtecLogs.find((l) => l.date === d);
+                  return (
+                    <div
+                      key={d}
+                      className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200"
+                    >
+                      <span className="text-cyan-400 font-bold">
+                        {getDayOfWeekName(d, true)} · {formatNiceDate(d)}
+                      </span>
+                      {logEntry?.note && (
+                        <span className="text-zinc-400 truncate max-w-[140px]">
+                          — {logEntry.note}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleGtecDate(d)}
+                        className="text-zinc-500 hover:text-rose-400 transition-colors cursor-pointer"
+                        title="Remove GTEC date"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                No individual GTEC Discord dates logged yet.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Year-Long Streak & Daily Calendar */}
+      <YearStreakTracker />
 
       {/* 30-Day Grid Visual Matrix */}
       <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-3xl space-y-4 shadow-xl">

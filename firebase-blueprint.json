@@ -43,7 +43,7 @@
         },
         "stateJson": {
           "type": "string",
-          "description": "Serialized application workspace state containing tasks, subjects, calendar events, checklists, study sessions, and settings"
+          "description": "Serialized application workspace state containing tasks, subjects, calendar events, checklists, study sessions, journal entries, micro-habits, and settings"
         },
         "version": {
           "type": "number",

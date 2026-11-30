@@ -39,6 +39,7 @@ export const GamifiedNotificationContainer: React.FC<GamifiedNotificationContain
           const isStudy = notif.type === 'study_complete';
           const isReward = notif.type === 'reward_redeem';
           const isDiscord = notif.type === 'discord_checkin';
+          const isExamStudy = notif.type === 'exam_study_reminder';
 
           // Color & theme styling based on notification archetype
           let borderClass = 'border-zinc-800 bg-zinc-950/95';
@@ -49,6 +50,10 @@ export const GamifiedNotificationContainer: React.FC<GamifiedNotificationContain
             borderClass = 'border-orange-500/60 bg-linear-to-r from-zinc-950 via-zinc-900 to-orange-950/40';
             glowClass = 'shadow-[0_0_25px_rgba(249,115,22,0.35)]';
             iconBg = 'bg-orange-500/20 text-orange-400 border-orange-500/40 animate-pulse';
+          } else if (isExamStudy) {
+            borderClass = 'border-rose-500/60 bg-linear-to-r from-zinc-950 via-zinc-900 to-rose-950/40';
+            glowClass = 'shadow-[0_0_25px_rgba(244,63,94,0.3)]';
+            iconBg = 'bg-rose-500/20 text-rose-400 border-rose-500/40';
           } else if (isLevelUp) {
             borderClass = 'border-amber-400/80 bg-linear-to-r from-zinc-950 via-zinc-900 to-amber-950/40';
             glowClass = 'shadow-[0_0_30px_rgba(245,158,11,0.4)]';

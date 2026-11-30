@@ -1,5 +1,7 @@
 import {
   User,
+  GoogleAuthProvider,
+  signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
@@ -17,7 +19,6 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { AppState } from '../types';
 
 export const DEFAULT_USER_EMAIL = 'vanherpentijl@gmail.com';
-export const DEFAULT_USER_PASSWORD = 'tijlroze01';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
 
@@ -66,17 +67,48 @@ class CloudSyncEngine {
   }
 
   /**
+   * Sign in with Google Popup (recommended default provider configured by Firebase).
+   */
+  public async signInWithGoogle(): Promise<User> {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    try {
+      const result = await signInWithPopup(auth, provider);
+      this.currentUser = result.user;
+      this.initUserSync(result.user.uid);
+      this.callbacks?.onSyncStatusChange('synced', new Date());
+      return result.user;
+    } catch (error: unknown) {
+      const err = error as { code?: string; message?: string };
+      if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') {
+        const cancelErr = new Error('Google sign-in popup was closed before finishing.');
+        (cancelErr as any).code = err.code;
+        throw cancelErr;
+      }
+      if (err.code === 'auth/unauthorized-domain') {
+        const domErr = new Error(
+          'This domain is not yet authorized in Firebase Authentication > Settings > Authorized domains.'
+        );
+        (domErr as any).code = err.code;
+        throw domErr;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Sign in with Email and Password.
-   * Defaults to Tyler's requested credentials:
-   * email: vanherpentijl@gmail.com
-   * password: tijlroze01
-   * If the user doesn't exist yet in Firebase Auth, automatically creates the account.
+   * Does not blindly re-register on auth/invalid-credential so existing accounts never trigger auth/email-already-in-use loops.
    */
   public async signInWithEmailPassword(
     email: string = DEFAULT_USER_EMAIL,
-    password: string = DEFAULT_USER_PASSWORD
+    password: string = ''
   ): Promise<User> {
     const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      throw new Error('Please enter both your email address and password.');
+    }
+
     try {
       const result = await signInWithEmailAndPassword(auth, trimmedEmail, password);
       this.currentUser = result.user;
@@ -85,14 +117,8 @@ class CloudSyncEngine {
       return result.user;
     } catch (error: unknown) {
       const err = error as { code?: string; message?: string };
-      console.warn('Sign-in attempt notice:', err.code, err.message);
 
-      // Auto-register if user account does not exist yet
-      if (
-        err.code === 'auth/user-not-found' ||
-        err.code === 'auth/invalid-credential' ||
-        err.code === 'auth/invalid-login-credentials'
-      ) {
+      if (err.code === 'auth/user-not-found') {
         try {
           const createResult = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
           if (createResult.user) {
@@ -108,35 +134,44 @@ class CloudSyncEngine {
           return createResult.user;
         } catch (createErr: unknown) {
           const cErr = createErr as { code?: string; message?: string };
-          console.error('Account creation error:', cErr.code, cErr.message);
+          if (cErr.code === 'auth/email-already-in-use') {
+            const existsErr = new Error(
+              `An account for ${trimmedEmail} already exists. Please verify your password or click "Continue with Google".`
+            );
+            (existsErr as any).code = 'auth/email-already-in-use';
+            throw existsErr;
+          }
           if (cErr.code === 'auth/operation-not-allowed') {
             const opErr = new Error(
-              'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+              'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. You can sign in with Google or enable Email/Password under Authentication > Sign-in method.'
             );
             (opErr as any).code = 'auth/operation-not-allowed';
             throw opErr;
-          }
-          if (cErr.code === 'auth/email-already-in-use') {
-            const pwdErr = new Error('Invalid password for ' + trimmedEmail + '.');
-            (pwdErr as any).code = 'auth/wrong-password';
-            throw pwdErr;
           }
           throw createErr;
         }
       }
 
+      if (
+        err.code === 'auth/invalid-credential' ||
+        err.code === 'auth/invalid-login-credentials' ||
+        err.code === 'auth/wrong-password'
+      ) {
+        const pwdErr = new Error(
+          `Incorrect password for ${trimmedEmail}, or this account uses Google Sign-In. Try "Continue with Google" or check your password.`
+        );
+        (pwdErr as any).code = err.code;
+        throw pwdErr;
+      }
+
       if (err.code === 'auth/operation-not-allowed') {
         const opErr = new Error(
-          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please use Google Sign-In or enable Email/Password in Firebase Console.'
         );
         (opErr as any).code = 'auth/operation-not-allowed';
         throw opErr;
       }
-      if (err.code === 'auth/wrong-password') {
-        const pwdErr = new Error('Incorrect password entered.');
-        (pwdErr as any).code = 'auth/wrong-password';
-        throw pwdErr;
-      }
+
       throw error;
     }
   }
@@ -147,6 +182,10 @@ class CloudSyncEngine {
     displayName?: string
   ): Promise<User> {
     const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      throw new Error('Please enter both an email address and password.');
+    }
+
     try {
       const createResult = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
       if (createResult.user && displayName) {
@@ -160,9 +199,21 @@ class CloudSyncEngine {
       return createResult.user;
     } catch (createErr: unknown) {
       const cErr = createErr as { code?: string; message?: string };
+      if (cErr.code === 'auth/email-already-in-use') {
+        const existsErr = new Error(
+          `An account with ${trimmedEmail} is already registered. Switch to Sign In or use "Continue with Google".`
+        );
+        (existsErr as any).code = 'auth/email-already-in-use';
+        throw existsErr;
+      }
+      if (cErr.code === 'auth/weak-password') {
+        const weakErr = new Error('Password must be at least 6 characters.');
+        (weakErr as any).code = 'auth/weak-password';
+        throw weakErr;
+      }
       if (cErr.code === 'auth/operation-not-allowed') {
         const opErr = new Error(
-          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please enable Email/Password under Authentication > Sign-in method in Firebase console.'
+          'Email/Password sign-in provider is not enabled in Firebase Authentication console yet. Please use Google Sign-In or enable Email/Password in Firebase Console.'
         );
         (opErr as any).code = 'auth/operation-not-allowed';
         throw opErr;

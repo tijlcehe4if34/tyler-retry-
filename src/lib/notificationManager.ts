@@ -1,8 +1,22 @@
 // Browser Notification Manager & Event Alert System
 import { CalendarEvent, Task } from '../types';
+import { ExamStudyAnalysis } from './examStudyPlanner';
+import { formatMinutes } from './dateUtils';
 import { sound } from './sound';
 
 export type NotificationPermissionState = 'default' | 'granted' | 'denied' | 'unsupported';
+
+const EXAM_BRIEF_KEY_PREFIX = 'tyler_exam_study_brief_';
+const EXAM_SCHEDULED_KEY_PREFIX = 'tyler_exam_study_sched_';
+
+export interface ExamStudyAlertPayload {
+  id: string;
+  title: string;
+  subtitle: string;
+  voiceMessage: string;
+  subjectId: string;
+  recommendedMinutes: number;
+}
 
 class NotificationManager {
   private notifiedEventWindows: Set<string> = new Set();
@@ -72,6 +86,105 @@ class NotificationManager {
       console.warn('Failed to dispatch browser notification:', err);
       return false;
     }
+  }
+
+  public buildExamStudyAlertPayload(analysis: ExamStudyAnalysis): ExamStudyAlertPayload | null {
+    const top = analysis.topPrioritySubject;
+    const exam = analysis.nextExam;
+    if (!top || !exam) return null;
+
+    const gapText =
+      top.gapMinutes > 0
+        ? `${formatMinutes(top.gapMinutes)} study gap`
+        : `${formatMinutes(top.loggedMinutes)} logged (lowest coverage)`;
+    const title = `Start Studying: ${top.subject.name}`;
+    const subtitle = `${exam.shortLabel} in ${exam.daysUntil}d • Highest gap (${gapText}) • ${top.recommendedSessionMinutes}m session ready`;
+    const voiceMessage = `Tyler, ${exam.label} are in ${exam.daysUntil} days. ${top.subject.name} has your highest study time gap at ${formatMinutes(top.gapMinutes)} behind target. Recommended: start a ${top.recommendedSessionMinutes} minute focus session.`;
+
+    return {
+      id: `exam_study_${exam.id}_${top.subject.id}_${analysis.today}`,
+      title,
+      subtitle,
+      voiceMessage,
+      subjectId: top.subject.id,
+      recommendedMinutes: top.recommendedSessionMinutes,
+    };
+  }
+
+  /**
+   * Checks whether an automated exam-driven study session reminder should fire
+   * based on stored exam dates (March 3-5, May 24-26) and highest subject study gap.
+   */
+  public checkExamStudyReminders(
+    analysis: ExamStudyAnalysis,
+    options: {
+      enabled: boolean;
+      reminderTime?: string; // HH:mm
+      snoozedUntil?: number;
+      isTimerActive?: boolean;
+      todayStudyMinutes?: number;
+      browserNotifications?: boolean;
+      onTriggerExamAlert: (alert: ExamStudyAlertPayload) => void;
+    }
+  ) {
+    if (!options.enabled) return;
+    if (options.isTimerActive) return;
+    if (options.snoozedUntil && Date.now() < options.snoozedUntil) return;
+
+    const payload = this.buildExamStudyAlertPayload(analysis);
+    if (!payload || !analysis.topPrioritySubject) return;
+
+    const today = analysis.today;
+    const now = new Date();
+    const currentMinutesToday = now.getHours() * 60 + now.getMinutes();
+
+    const [remH, remM] = (options.reminderTime || '16:00').split(':').map(Number);
+    const scheduledMinutes =
+      (!isNaN(remH) ? remH : 16) * 60 + (!isNaN(remM) ? remM : 0);
+
+    const briefKey = `${EXAM_BRIEF_KEY_PREFIX}${today}`;
+    const schedKey = `${EXAM_SCHEDULED_KEY_PREFIX}${today}`;
+
+    const hasSentBrief =
+      typeof window !== 'undefined' && window.localStorage.getItem(briefKey) === '1';
+    const hasSentScheduled =
+      typeof window !== 'undefined' && window.localStorage.getItem(schedKey) === '1';
+
+    // Trigger 1: Scheduled daily study reminder time reached and hasn't fired today
+    const shouldTriggerScheduled = !hasSentScheduled && currentMinutesToday >= scheduledMinutes;
+
+    // Trigger 2: Daily kickoff brief when user hasn't studied the top-gap subject yet today
+    const shouldTriggerBrief =
+      !hasSentBrief &&
+      (analysis.topPrioritySubject.todayMinutes === 0 || (options.todayStudyMinutes || 0) === 0);
+
+    if (!shouldTriggerScheduled && !shouldTriggerBrief) return;
+
+    const dedupKey = shouldTriggerScheduled ? `sched_${today}` : `brief_${today}`;
+    if (this.notifiedEventWindows.has(dedupKey)) return;
+    this.notifiedEventWindows.add(dedupKey);
+
+    if (typeof window !== 'undefined') {
+      try {
+        if (shouldTriggerBrief) window.localStorage.setItem(briefKey, '1');
+        if (shouldTriggerScheduled) {
+          window.localStorage.setItem(schedKey, '1');
+          window.localStorage.setItem(briefKey, '1');
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    if (options.browserNotifications) {
+      this.sendBrowserNotification(
+        payload.title,
+        payload.subtitle,
+        `exam_study_${today}`
+      );
+    }
+
+    options.onTriggerExamAlert(payload);
   }
 
   /**

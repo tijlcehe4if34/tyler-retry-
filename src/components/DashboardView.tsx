@@ -1,9 +1,22 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Task, CalendarEvent } from '../types';
-import { formatMinutes, formatTimeDisplay, formatNiceDate, getTodayString } from '../lib/dateUtils';
+import {
+  formatMinutes,
+  formatTimeDisplay,
+  formatNiceDate,
+  getDayOfYear,
+  getDaysDiff,
+  getDaysInYear,
+  getTodayString,
+  parseISODate,
+} from '../lib/dateUtils';
 import { TaskModal } from './modals/TaskModal';
 import { EventModal } from './modals/EventModal';
+import { YearStreakTracker } from './YearStreakTracker';
+import { MicroHabitsCard } from './MicroHabitsCard';
+import { DailyWisdomWidget } from './DailyWisdomWidget';
+import { ExamStudyReminderCard } from './ExamStudyReminderCard';
 import {
   Flame,
   Sparkles,
@@ -20,6 +33,7 @@ import {
   Edit2,
   AlertCircle,
   Award,
+  PenLine,
 } from 'lucide-react';
 import { DynamicIcon } from './DynamicIcon';
 import { ActiveTab } from './Navigation';
@@ -38,6 +52,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
     todayGamingMinutes,
     discordFreeDaysCount,
     isDiscordFreeToday,
+    isGtecDiscordDayToday,
+    gtecDiscordDatesCount,
     toggleTaskComplete,
     toggleDiscordCheckIn,
     addTask,
@@ -53,8 +69,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
   const [quickTaskCategory, setQuickTaskCategory] = useState<'School' | 'Personal' | 'Gaming'>('School');
 
   const today = getTodayString();
+  const currentYear = parseISODate(today).getFullYear();
+  const dayOfYear = getDayOfYear(today);
+  const daysInYear = getDaysInYear(currentYear);
+  const bestStreak = Math.max(state.streakCount, state.bestStreak || 0);
+  const midtermYear = today > `${currentYear}-03-05` ? currentYear + 1 : currentYear;
+  const eoyYear = today > `${currentYear}-05-26` ? currentYear + 1 : currentYear;
+  const midtermStartStr = `${midtermYear}-03-03`;
+  const eoyStartStr = `${eoyYear}-05-24`;
+  const daysToMidterms = getDaysDiff(today, midtermStartStr);
+  const daysToEoy = getDaysDiff(today, eoyStartStr);
   const dayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
   const niceDate = formatNiceDate(today, true);
+  const journalEntries = state.journalEntries || [];
+  const todayJournalEntry = journalEntries.find((e) => e.date === today);
 
   // Group today's tasks
   const schoolTasks = todayTasks.filter((t) => t.category === 'School');
@@ -93,6 +121,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-6">
+      {/* Daily Wisdom Quote Widget */}
+      <DailyWisdomWidget />
+
       {/* Top Banner & Welcome Greeting */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 bg-zinc-900 border border-zinc-800 rounded-3xl relative overflow-hidden">
         <div className="space-y-1.5 relative z-10">
@@ -148,11 +179,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
         >
           <div className="flex items-center justify-between text-orange-400">
             <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">Streak</span>
-            <Flame className="w-4 h-4 text-orange-500 group-hover:scale-110 transition-transform" />
+            <Flame className={`w-4 h-4 ${state.streakCount > 0 ? 'text-orange-500' : 'text-rose-400'} group-hover:scale-110 transition-transform`} />
           </div>
           <div className="mt-3">
-            <p className="text-2xl font-black text-white font-mono">{state.streakCount} <span className="text-xs font-semibold text-orange-400">days</span></p>
-            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-mono mt-0.5">Best: {Math.max(state.streakCount, 18)}d</p>
+            <p className={`text-2xl font-black font-mono tabular-nums ${state.streakCount > 0 ? 'text-white' : 'text-rose-400'}`}>
+              {state.streakCount}{' '}
+              <span className={`text-xs font-semibold ${state.streakCount > 0 ? 'text-orange-400' : 'text-rose-400'}`}>
+                days
+              </span>
+            </p>
+            <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-mono tabular-nums mt-0.5">
+              {state.streakCount === 0
+                ? `Broken · Best ${bestStreak}d`
+                : `Best: ${bestStreak}d · Day ${dayOfYear}/${daysInYear}`}
+            </p>
           </div>
         </div>
 
@@ -246,6 +286,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
         </div>
       </div>
 
+      {/* Year Streak & Daily Activity Calendar */}
+      <YearStreakTracker compact />
+
       {/* Daily Discord Break Check-In Banner */}
       <div className="p-5 bg-zinc-900 border border-zinc-800 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
@@ -253,22 +296,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
             <ShieldBan className="w-6 h-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-bold uppercase tracking-wider text-white">One-Month Discord Break</h3>
               <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-400 bg-blue-500/10 border border-blue-500/20 rounded-md font-mono">
                 Day {discordFreeDaysCount} of 30
               </span>
+              {isGtecDiscordDayToday && (
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300 bg-cyan-500/15 border border-cyan-500/30 rounded-md font-mono">
+                  GTEC Discord Day
+                </span>
+              )}
             </div>
             <p className="text-xs text-zinc-400 mt-0.5">
-              {isDiscordFreeToday
+              {isGtecDiscordDayToday
+                ? 'Using Discord for GTEC today is allowed & exempt from your break.'
+                : isDiscordFreeToday
                 ? 'Checked in for today. Keep the focus streak alive.'
                 : 'Did you stay Discord-free today? Check in to earn +25 XP.'}
+              {gtecDiscordDatesCount > 0 ? ` (${gtecDiscordDatesCount} GTEC days logged)` : ''}
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => toggleDiscordCheckIn(today)}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('discord')}
+            className="px-3 py-2 rounded-xl font-bold text-xs text-cyan-300 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 transition-colors cursor-pointer"
+          >
+            GTEC Days
+          </button>
+          <button
+            onClick={() => toggleDiscordCheckIn(today)}
           className={`px-4 py-2 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center gap-2 transition-all shrink-0 ${
             isDiscordFreeToday
               ? 'bg-zinc-800 text-emerald-400 border border-emerald-500/30'
@@ -286,7 +345,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
               <span>Check In (+25 XP)</span>
             </>
           )}
-        </button>
+          </button>
+        </div>
       </div>
 
       {/* Main Grid: Today's Tasks & Checklists (Left 7 cols) + Timers & Upcoming Events (Right 5 cols) */}
@@ -421,7 +481,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
                                 )}
                                 {task.repeatType !== 'none' && (
                                   <span className="text-[10px] text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded font-mono">
-                                    {task.repeatType === 'daily' ? 'Daily' : 'Recurring'}
+                                    {task.repeatType === 'daily'
+                                      ? 'Daily'
+                                      : task.repeatType === 'monthly'
+                                      ? 'Monthly'
+                                      : 'Recurring'}
                                   </span>
                                 )}
                               </div>
@@ -600,8 +664,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
           </div>
         </div>
 
-        {/* Right Column: Focus Timers & IB Deadlines */}
+        {/* Right Column: Daily Micro-Habits, Focus Timers & IB Deadlines */}
         <div className="lg:col-span-5 space-y-6">
+          <MicroHabitsCard />
+
           {/* Quick Timer Launchers */}
           <div className="p-6 bg-zinc-900 border border-zinc-800 rounded-3xl space-y-4">
             <h3 className="text-sm font-bold text-white uppercase tracking-widest flex items-center gap-2">
@@ -618,7 +684,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <p className="text-sm font-bold text-white uppercase tracking-wide">Study Lab</p>
-                <p className="text-xs text-zinc-500 mt-0.5">25m / 50m / 90m</p>
+                <p className="text-xs text-zinc-500 mt-0.5">Stopwatch & 25m/50m</p>
                 <span className="inline-block mt-2 text-[10px] font-bold text-indigo-400 font-mono uppercase tracking-wider">
                   Earn XP →
                 </span>
@@ -640,6 +706,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
             </div>
           </div>
 
+          {/* Exam Study Priority Alerts & Subject Study Time Gaps */}
+          <ExamStudyReminderCard />
+
           {/* Upcoming Events & IB Deadlines */}
           <div className="p-6 bg-zinc-900 border border-zinc-800 rounded-3xl space-y-4">
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
@@ -652,6 +721,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
                 className="text-xs text-zinc-400 hover:text-white uppercase tracking-wider font-bold flex items-center gap-1"
               >
                 Calendar <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            {/* Major Exam Windows Summary */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('calendar')}
+                className="p-3 bg-zinc-950 border border-rose-500/30 hover:border-rose-500/60 rounded-2xl text-left transition-colors cursor-pointer"
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-400 font-mono">
+                  Midterms · Mar 3–5
+                </span>
+                <p className="text-sm font-black text-white font-mono tabular-nums mt-0.5">
+                  {daysToMidterms} days away
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('calendar')}
+                className="p-3 bg-zinc-950 border border-violet-500/30 hover:border-violet-500/60 rounded-2xl text-left transition-colors cursor-pointer"
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-violet-400 font-mono">
+                  End-of-Year · May 24–26
+                </span>
+                <p className="text-sm font-black text-white font-mono tabular-nums mt-0.5">
+                  {daysToEoy} days away
+                </p>
               </button>
             </div>
 
@@ -740,6 +837,51 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ setActiveTab }) =>
                 );
               })}
             </div>
+          </div>
+
+          {/* Daily Journal Quick Card */}
+          <div className="p-6 bg-zinc-900 border border-zinc-800 rounded-3xl space-y-3">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+              <h3 className="text-xs font-bold uppercase tracking-widest text-zinc-400 flex items-center gap-1.5">
+                <PenLine className="w-3.5 h-3.5 text-indigo-400" />
+                Daily Journal
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveTab('journal')}
+                className="text-xs text-zinc-400 hover:text-white uppercase tracking-wider font-bold flex items-center gap-1 cursor-pointer"
+              >
+                {todayJournalEntry ? 'Edit Today' : 'Write Entry'} <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('journal')}
+              className="w-full p-3.5 bg-zinc-950 border border-zinc-800 hover:border-indigo-500/50 rounded-2xl text-left transition-colors cursor-pointer space-y-1"
+            >
+              {todayJournalEntry ? (
+                <>
+                  <p className="text-xs font-bold text-white truncate">
+                    {todayJournalEntry.title}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 line-clamp-2">
+                    {todayJournalEntry.content ||
+                      (todayJournalEntry.highlights && todayJournalEntry.highlights[0]) ||
+                      'Saved entry for today.'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs font-bold text-white">
+                    How did your day go?
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    Write about what happened today, stuff you got done, or anything on your mind ({journalEntries.length} total saved).
+                  </p>
+                </>
+              )}
+            </button>
           </div>
         </div>
       </div>

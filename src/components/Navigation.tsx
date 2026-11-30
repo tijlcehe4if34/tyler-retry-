@@ -17,6 +17,7 @@ import {
   Bot,
   X,
   Mail,
+  PenLine,
 } from 'lucide-react';
 import { DynamicIcon } from './DynamicIcon';
 
@@ -24,6 +25,7 @@ export type ActiveTab =
   | 'dashboard'
   | 'calendar'
   | 'tasks'
+  | 'journal'
   | 'study'
   | 'ai_study'
   | 'subjects'
@@ -65,6 +67,7 @@ export const Navigation: React.FC<NavigationProps> = ({
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'calendar', label: 'Calendar', icon: Calendar },
     { id: 'tasks', label: 'Checklist & Tasks', icon: CheckSquare },
+    { id: 'journal', label: 'Journal', icon: PenLine },
     { id: 'ai_study', label: 'AI Study Lab', icon: Sparkles },
     { id: 'subjects', label: 'IB Subjects', icon: BookOpen },
     { id: 'study', label: 'Study Timer', icon: Timer },

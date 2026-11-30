@@ -1,3 +1,24 @@
+export interface MonthOption {
+  number: number; // 1-12
+  short: string;
+  name: string;
+}
+
+export const MONTH_OPTIONS: MonthOption[] = [
+  { number: 1, short: 'Jan', name: 'January' },
+  { number: 2, short: 'Feb', name: 'February' },
+  { number: 3, short: 'Mar', name: 'March' },
+  { number: 4, short: 'Apr', name: 'April' },
+  { number: 5, short: 'May', name: 'May' },
+  { number: 6, short: 'Jun', name: 'June' },
+  { number: 7, short: 'Jul', name: 'July' },
+  { number: 8, short: 'Aug', name: 'August' },
+  { number: 9, short: 'Sep', name: 'September' },
+  { number: 10, short: 'Oct', name: 'October' },
+  { number: 11, short: 'Nov', name: 'November' },
+  { number: 12, short: 'Dec', name: 'December' },
+];
+
 export function getTodayString(): string {
   const d = new Date();
   return formatDateToISO(d);
@@ -13,6 +34,35 @@ export function formatDateToISO(d: Date): string {
 export function parseISODate(dateStr: string): Date {
   const [year, month, day] = dateStr.split('-').map(Number);
   return new Date(year, (month || 1) - 1, day || 1);
+}
+
+export function getDaysInMonth(year: number, monthOneBased: number): number {
+  const safeMonth = Math.min(12, Math.max(1, monthOneBased));
+  return new Date(year, safeMonth, 0).getDate();
+}
+
+export function parseDateParts(dateStr?: string): { year: number; month: number; day: number } {
+  const fallback = new Date();
+  if (!dateStr || !/^\d{4}-\d{1,2}-\d{1,2}$/.test(dateStr)) {
+    return {
+      year: fallback.getFullYear(),
+      month: fallback.getMonth() + 1,
+      day: fallback.getDate(),
+    };
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const year = y || fallback.getFullYear();
+  const month = Math.min(12, Math.max(1, m || 1));
+  const maxDay = getDaysInMonth(year, month);
+  const day = Math.min(maxDay, Math.max(1, d || 1));
+  return { year, month, day };
+}
+
+export function buildISODate(year: number, monthOneBased: number, day: number): string {
+  const safeMonth = Math.min(12, Math.max(1, monthOneBased));
+  const maxDay = getDaysInMonth(year, safeMonth);
+  const safeDay = Math.min(maxDay, Math.max(1, day));
+  return `${year}-${String(safeMonth).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
 }
 
 export function formatMinutes(mins: number): string {
@@ -163,4 +213,38 @@ export function formatSecondsToHMS(totalSeconds: number): string {
     return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   }
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatStopwatchHMS(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const seconds = s % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+export function getDaysInYear(year: number): number {
+  return isLeapYear(year) ? 366 : 365;
+}
+
+export function getDayOfYear(dateStr: string): number {
+  const d = parseISODate(dateStr);
+  const start = new Date(d.getFullYear(), 0, 0);
+  const diff = d.getTime() - start.getTime();
+  const oneDay = 1000 * 60 * 60 * 24;
+  return Math.round(diff / oneDay);
+}
+
+export function getAllDaysOfYear(year: number): string[] {
+  const totalDays = getDaysInYear(year);
+  const days: string[] = [];
+  for (let i = 0; i < totalDays; i++) {
+    const d = new Date(year, 0, 1 + i);
+    days.push(formatDateToISO(d));
+  }
+  return days;
 }

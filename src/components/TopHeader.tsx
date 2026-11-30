@@ -23,6 +23,13 @@ import { CloudSyncModal } from './modals/CloudSyncModal';
 import { ComputerStorageModal } from './modals/ComputerStorageModal';
 import { SpotifyPlayer } from './SpotifyPlayer';
 import { ActiveTab } from './Navigation';
+import {
+  formatStopwatchHMS,
+  getDayOfYear,
+  getDaysInYear,
+  getTodayString,
+  parseISODate,
+} from '../lib/dateUtils';
 
 interface TopHeaderProps {
   onOpenMobileMenu: () => void;
@@ -52,11 +59,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu, setActiv
   const [isComputerStorageOpen, setIsComputerStorageOpen] = useState(false);
 
   const activeRemindersCount = state.reminders.filter((r) => !r.isDismissed).length;
+  const today = getTodayString();
+  const currentYear = parseISODate(today).getFullYear();
+  const dayOfYear = getDayOfYear(today);
+  const daysInYear = getDaysInYear(currentYear);
 
-  // Format timer for header badge
+  // Format timer for header badge (supports both countdown and open stopwatch)
   const timerMins = Math.floor(studyTimer.secondsRemaining / 60);
   const timerSecs = studyTimer.secondsRemaining % 60;
-  const timerFormatted = `${String(timerMins).padStart(2, '0')}:${String(timerSecs).padStart(2, '0')}`;
+  const timerFormatted =
+    studyTimer.sessionMode === 'stopwatch'
+      ? formatStopwatchHMS(studyTimer.stopwatchElapsedSeconds || 0)
+      : `${String(timerMins).padStart(2, '0')}:${String(timerSecs).padStart(2, '0')}`;
 
   // XP Progress Calculation for Radial Gauge
   const progressPercent = Math.min(100, Math.max(0, levelInfo.progressPercent || 0));
@@ -139,13 +153,22 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu, setActiv
           <div
             onClick={() => setActiveTab('discord')}
             className="hidden md:flex flex-col cursor-pointer group"
-            title="Streak and Focus Mode"
+            title={`Day ${dayOfYear} of ${daysInYear} (${currentYear}) · Click to open Year Streak Tracker`}
           >
-            <span className="text-[10px] uppercase font-bold text-zinc-500 font-mono flex items-center gap-1">
-              <Flame className="w-3 h-3 text-orange-500" /> {state.streakCount} Day Streak
+            <span className="text-[10px] uppercase font-bold text-zinc-500 font-mono tabular-nums flex items-center gap-1">
+              <Flame className={`w-3 h-3 ${state.streakCount > 0 ? 'text-orange-500' : 'text-rose-400'}`} />
+              {state.streakCount} Day Streak · Day {dayOfYear}/{daysInYear}
             </span>
-            <span className="text-xs sm:text-sm font-bold text-orange-500">
-              Lock-In Active
+            <span
+              className={`text-xs sm:text-sm font-bold ${
+                state.streakCount > 0 ? 'text-orange-500' : 'text-rose-400'
+              }`}
+            >
+              {state.streakCount > 0
+                ? state.lastActiveDate === today
+                  ? 'Locked In Today'
+                  : 'Streak Active'
+                : 'Streak Broken · Start Day 1'}
             </span>
           </div>
         </div>

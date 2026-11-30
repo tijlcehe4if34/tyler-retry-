@@ -19,6 +19,8 @@ import {
   GamifiedNotificationType,
   TaskStatus,
   StudyNote,
+  JournalEntry,
+  MicroHabit,
   Quiz,
   QuizQuestion,
   QuizAttempt,
@@ -42,12 +44,13 @@ import {
   loadStudyTimerFromComputerIndexedDB,
   getComputerStorageDiagnostics,
 } from '../lib/storage';
-import { getTodayString, addDays, formatMinutes } from '../lib/dateUtils';
+import { getTodayString, addDays, formatMinutes, parseISODate } from '../lib/dateUtils';
 import { sound } from '../lib/sound';
 import { fireConfetti, fireSuperConfetti } from '../lib/confetti';
 import { speechEngine, VoiceOption } from '../lib/speechEngine';
 import { notificationManager, NotificationPermissionState } from '../lib/notificationManager';
-import { cloudSync, SyncStatus, DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD } from '../lib/cloudSync';
+import { computeExamStudyPriorities, ExamStudyAnalysis } from '../lib/examStudyPlanner';
+import { cloudSync, SyncStatus, DEFAULT_USER_EMAIL } from '../lib/cloudSync';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 
@@ -61,8 +64,12 @@ export interface StudyTimerState {
   isCustomMode: boolean;
   customMinutesInput: number;
 
+  // Open Stopwatch Mode (count up for any subject or general activity)
+  stopwatchElapsedSeconds: number;
+  starredSubjectIds: string[];
+
   // Multi-block & Split Marathon Session
-  sessionMode: 'single' | 'split';
+  sessionMode: 'single' | 'split' | 'stopwatch';
   blocks: StudyBlock[];
   currentBlockIndex: number;
   autoAdvanceBlocks: boolean;
@@ -85,6 +92,8 @@ interface AppContextType {
   completedTasksCountToday: number;
   discordFreeDaysCount: number;
   isDiscordFreeToday: boolean;
+  isGtecDiscordDayToday: boolean;
+  gtecDiscordDatesCount: number;
   
   // Gamified Notifications & Level Up Modal
   notifications: GamifiedNotification[];
@@ -110,8 +119,9 @@ interface AppContextType {
   finishStudySessionEarly: () => void;
   completeStudySession: () => void;
 
-  // Split Session & Multi-Block Controls
-  setSessionMode: (mode: 'single' | 'split') => void;
+  // Split Session, Stopwatch & Multi-Block Controls
+  setSessionMode: (mode: 'single' | 'split' | 'stopwatch') => void;
+  toggleStarSubject: (subjectId: string) => void;
   setStudyBlocks: (blocks: StudyBlock[]) => void;
   addStudyBlock: (block?: Partial<StudyBlock>) => void;
   updateStudyBlock: (id: string, updates: Partial<StudyBlock>) => void;
@@ -133,6 +143,17 @@ interface AppContextType {
   addNote: (note: Omit<StudyNote, 'id' | 'createdAt' | 'updatedAt'>) => StudyNote;
   updateNote: (id: string, updates: Partial<StudyNote>) => void;
   deleteNote: (id: string) => void;
+
+  // Daily Journal Actions
+  addJournalEntry: (entry: Omit<JournalEntry, 'id' | 'createdAt' | 'updatedAt'>) => JournalEntry;
+  updateJournalEntry: (id: string, updates: Partial<JournalEntry>) => void;
+  deleteJournalEntry: (id: string) => void;
+
+  // Daily Micro-Habits Actions
+  addMicroHabit: (habit: Omit<MicroHabit, 'id' | 'createdAt' | 'completedDates'>) => MicroHabit;
+  updateMicroHabit: (id: string, updates: Partial<MicroHabit>) => void;
+  deleteMicroHabit: (id: string) => void;
+  toggleMicroHabit: (id: string, dateStr?: string) => void;
 
   // Quiz Actions
   addQuiz: (quiz: Omit<Quiz, 'id' | 'createdAt'>) => Quiz;
@@ -206,9 +227,11 @@ interface AppContextType {
   deleteReward: (id: string) => void;
   redeemReward: (rewardId: string) => boolean;
 
-  // Discord Break Actions
+  // Discord Break & GTEC Actions
   toggleDiscordCheckIn: (dateStr: string) => void;
   addDiscordReflection: (text: string) => void;
+  toggleGtecWeekday: (weekday: number) => void;
+  toggleGtecDate: (dateStr: string, note?: string) => void;
 
   // Reminder Actions
   addReminder: (reminder: Omit<ReminderItem, 'id'>) => void;
@@ -220,7 +243,8 @@ interface AppContextType {
   syncStatus: SyncStatus;
   lastSyncTime: Date | null;
   signInWithEmailPassword: (email?: string, password?: string) => Promise<User>;
-  signInWithGoogle: () => Promise<void>; // Backward-compatible alias to signInWithEmailPassword
+  signUpWithEmailPassword: (email: string, password: string, displayName?: string) => Promise<User>;
+  signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   flushCloudSync: () => Promise<void>;
   isAuthModalOpen: boolean;
@@ -228,10 +252,14 @@ interface AppContextType {
   isDomainAuthModalOpen: boolean;
   setIsDomainAuthModalOpen: (open: boolean) => void;
 
-  // Voice Clarity & Notification Management
+  // Voice Clarity & Notification Management & Exam Study Alerts
   notificationPermission: NotificationPermissionState;
   requestNotificationPermission: () => Promise<boolean>;
   testEventNotification: () => void;
+  examStudyAnalysis: ExamStudyAnalysis;
+  startStudyForSubject: (subjectId: string, durationMinutes?: number, autoStart?: boolean) => void;
+  triggerExamStudyReminderNow: () => void;
+  snoozeExamStudyReminder: (minutes?: number) => void;
   testJarvisVoice: (sampleText?: string) => void;
   getAvailableVoices: () => VoiceOption[];
   setJarvisVoice: (voiceURI: string) => void;
@@ -246,6 +274,7 @@ interface AppContextType {
   // Settings & XP Actions
   awardXp: (amount: number, reason: string) => void;
   maintainStreak: (reason?: string) => void;
+  breakStreak: (reason?: string) => void;
   updateSettings: (newSettings: any) => void;
   resetAllData: () => void;
   importData: (imported: AppState) => boolean;
@@ -312,22 +341,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsubscribeAuth();
   }, []);
 
-  // Proactively auto-connect Tyler's email vanherpentijl@gmail.com on startup if not already authenticated
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (!cloudSync.getCurrentUser() && !auth.currentUser) {
-        cloudSync
-          .signInWithEmailPassword(DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD)
-          .then((user) => {
-            setCurrentUser(user);
-          })
-          .catch((err) => {
-            console.log('Background auto-login info:', err?.message || err);
-          });
-      }
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, []);
+  // Note: Firebase browserLocalPersistence + onAuthStateChanged automatically restores existing sessions on boot.
 
   // External Navigation Trigger
   const [targetNavTab, setTargetNavTab] = useState<string | null>(null);
@@ -365,7 +379,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     { id: 'blk_def_3', subjectId: 'sub_english', durationMinutes: 60, notes: 'English A: Paper 1 & Comparative Review (1h)' },
   ], []);
 
-  // Global Study Timer State - loaded from computer's localStorage to preserve custom 6h split configuration
+  // Global Study Timer State - loaded from computer's localStorage to preserve custom 6h split & stopwatch configuration
   const [studyTimer, setStudyTimer] = useState<StudyTimerState>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -373,6 +387,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (saved) {
           const parsed = JSON.parse(saved);
           return {
+            stopwatchElapsedSeconds: 0,
+            starredSubjectIds: ['sub_design', 'sub_math'],
             ...parsed,
             isActive: false, // ensure paused when reopened
           };
@@ -391,6 +407,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       presetMinutes: 25,
       isCustomMode: false,
       customMinutesInput: 45,
+      stopwatchElapsedSeconds: 0,
+      starredSubjectIds: ['sub_design', 'sub_math'],
 
       sessionMode: 'single',
       blocks: [
@@ -477,9 +495,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // Keep selectedSubjectId aligned if subjects change and subject was removed
+  // Keep selectedSubjectId aligned if subjects change and subject was removed (allow 'sub_general' for Any Subject)
   useEffect(() => {
-    if (!state.subjects.some((s) => s.id === studyTimer.selectedSubjectId) && state.subjects.length > 0) {
+    if (
+      studyTimer.selectedSubjectId !== 'sub_general' &&
+      !state.subjects.some((s) => s.id === studyTimer.selectedSubjectId) &&
+      state.subjects.length > 0
+    ) {
       setStudyTimer((prev) => ({ ...prev, selectedSubjectId: state.subjects[0].id }));
     }
   }, [state.subjects, studyTimer.selectedSubjectId]);
@@ -694,6 +716,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
 
+          // Non-destructive merge for journal entries (keep newer updatedAt per ID)
+          const remoteJournal = Array.isArray(remoteState.journalEntries) ? remoteState.journalEntries : [];
+          const localJournal = Array.isArray(prev.journalEntries) ? prev.journalEntries : [];
+          const journalMap = new Map<string, JournalEntry>();
+          for (const entry of remoteJournal) {
+            journalMap.set(entry.id, entry);
+          }
+          for (const localEntry of localJournal) {
+            const existingRemote = journalMap.get(localEntry.id);
+            if (!existingRemote || (localEntry.updatedAt || 0) > (existingRemote.updatedAt || 0)) {
+              journalMap.set(localEntry.id, localEntry);
+            }
+          }
+          const mergedJournal = Array.from(journalMap.values()).sort(
+            (a, b) => (b.date || '').localeCompare(a.date || '') || (b.updatedAt || 0) - (a.updatedAt || 0)
+          );
+
+          // Non-destructive merge for micro-habits
+          const remoteHabits = Array.isArray(remoteState.microHabits) ? remoteState.microHabits : [];
+          const localHabits = Array.isArray(prev.microHabits) ? prev.microHabits : [];
+          const habitMap = new Map<string, MicroHabit>();
+          for (const h of remoteHabits) {
+            habitMap.set(h.id, h);
+          }
+          for (const lh of localHabits) {
+            const existingRemote = habitMap.get(lh.id);
+            if (!existingRemote) {
+              habitMap.set(lh.id, lh);
+            } else {
+              habitMap.set(lh.id, {
+                ...existingRemote,
+                ...lh,
+                completedDates: Array.from(
+                  new Set([...(existingRemote.completedDates || []), ...(lh.completedDates || [])])
+                ),
+              });
+            }
+          }
+          const mergedHabits = Array.from(habitMap.values());
+
           const resolvedState: AppState = {
             ...prev,
             ...remoteState,
@@ -701,6 +763,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             tasks: mergedTasks.length > 0 ? mergedTasks : localTasks,
             studySessions: mergedSessions.length > 0 ? mergedSessions : localSessions,
             notes: mergedNotes.length > 0 ? mergedNotes : localNotes,
+            journalEntries: mergedJournal,
+            microHabits: mergedHabits,
             customChecklists: mergedChecklists.length > 0 ? mergedChecklists : localChecklists,
             reminders: mergedReminders.length > 0 ? mergedReminders : localReminders,
             goals: mergedGoals.length > 0 ? mergedGoals : localGoals,
@@ -712,9 +776,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             redeemedRewards: remoteState.redeemedRewards || prev.redeemedRewards,
             achievements: remoteState.achievements || prev.achievements,
             studyPlans: remoteState.studyPlans || prev.studyPlans,
+            discordBreak: {
+              ...prev.discordBreak,
+              ...(remoteState.discordBreak || {}),
+              gtecWeekdays:
+                (remoteState.discordBreak?.gtecWeekdays?.length || 0) > 0
+                  ? remoteState.discordBreak.gtecWeekdays
+                  : prev.discordBreak.gtecWeekdays || [],
+              gtecDates: {
+                ...(prev.discordBreak.gtecDates || {}),
+                ...(remoteState.discordBreak?.gtecDates || {}),
+              },
+              gtecLogs:
+                (remoteState.discordBreak?.gtecLogs?.length || 0) >= (prev.discordBreak.gtecLogs?.length || 0)
+                  ? remoteState.discordBreak?.gtecLogs || []
+                  : prev.discordBreak.gtecLogs || [],
+            },
+            seededExams2027: Boolean(prev.seededExams2027 || remoteState.seededExams2027),
             currentXP: Math.max(prev.currentXP || 0, remoteState.currentXP || 0),
             totalXpEarned: Math.max(prev.totalXpEarned || 0, remoteState.totalXpEarned || 0),
-            streakCount: Math.max(prev.streakCount || 0, remoteState.streakCount || 0),
+            streakCount:
+              (remoteState.streakUpdatedAt || 0) > (prev.streakUpdatedAt || 0)
+                ? (remoteState.streakCount ?? prev.streakCount)
+                : (prev.streakUpdatedAt || 0) > (remoteState.streakUpdatedAt || 0)
+                ? prev.streakCount
+                : (remoteState.streakCount ?? prev.streakCount),
+            bestStreak: Math.max(prev.bestStreak || 0, remoteState.bestStreak || 0, prev.streakCount || 0, remoteState.streakCount || 0),
+            brokenStreakDates: Array.from(
+              new Set([...(prev.brokenStreakDates || []), ...(remoteState.brokenStreakDates || [])])
+            ),
             settings: {
               ...prev.settings,
               ...(remoteState.settings || {}),
@@ -734,7 +824,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             mergedEvents.length > remoteEvents.length ||
             mergedTasks.length > remoteTasks.length ||
             mergedSessions.length > remoteSessions.length ||
-            mergedNotes.length > remoteNotes.length;
+            mergedNotes.length > remoteNotes.length ||
+            mergedJournal.length > remoteJournal.length;
 
           if (hasLocalAdditions) {
             cloudSync.saveImmediate(resolvedState);
@@ -762,7 +853,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [pushNotification]);
 
   const signInWithEmailPassword = useCallback(
-    async (email: string = DEFAULT_USER_EMAIL, password: string = DEFAULT_USER_PASSWORD) => {
+    async (email: string = DEFAULT_USER_EMAIL, password: string = '') => {
       try {
         const user = await cloudSync.signInWithEmailPassword(email, password);
         setCurrentUser(user);
@@ -791,11 +882,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           badgeText: 'CONNECTED',
           duration: 4500,
         });
-        // Immediately schedule backup
         cloudSync.scheduleSave(state);
         return user;
       } catch (err: unknown) {
-        console.error('Sign in error:', err);
         const msg = err instanceof Error ? err.message : 'Could not complete email sign-in.';
         pushNotification({
           type: 'info',
@@ -811,10 +900,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [pushNotification, state]
   );
 
-  // Backward-compatible wrapper
+  const signUpWithEmailPassword = useCallback(
+    async (email: string, password: string, displayName?: string) => {
+      try {
+        const user = await cloudSync.signUpWithEmailPassword(email, password, displayName);
+        setCurrentUser(user);
+        pushNotification({
+          type: 'achievement_unlock',
+          title: 'Account Created!',
+          subtitle: `Cross-device sync active for ${user.email || email}.`,
+          icon: 'Cloud',
+          badgeText: 'CONNECTED',
+          duration: 4500,
+        });
+        cloudSync.scheduleSave(state);
+        return user;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Could not create account.';
+        pushNotification({
+          type: 'info',
+          title: 'Account Notice',
+          subtitle: msg,
+          icon: 'AlertCircle',
+          badgeText: 'AUTH',
+          duration: 6000,
+        });
+        throw err;
+      }
+    },
+    [pushNotification, state]
+  );
+
   const signInWithGoogle = useCallback(async () => {
-    await signInWithEmailPassword(DEFAULT_USER_EMAIL, DEFAULT_USER_PASSWORD);
-  }, [signInWithEmailPassword]);
+    try {
+      const user = await cloudSync.signInWithGoogle();
+      setCurrentUser(user);
+      pushNotification({
+        type: 'achievement_unlock',
+        title: 'Signed in with Google!',
+        subtitle: `Cross-device sync active for ${user.email || 'your account'}.`,
+        icon: 'Cloud',
+        badgeText: 'CONNECTED',
+        duration: 4500,
+      });
+      cloudSync.scheduleSave(state);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not complete Google sign-in.';
+      pushNotification({
+        type: 'info',
+        title: 'Google Sign-In Notice',
+        subtitle: msg,
+        icon: 'AlertCircle',
+        badgeText: 'AUTH',
+        duration: 6000,
+      });
+      throw err;
+    }
+  }, [pushNotification, state]);
 
   const signOutUser = useCallback(async () => {
     try {
@@ -899,14 +1041,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   }, [state.currentXP, state.settings.xpRules]);
 
-  // STREAK MAINTENANCE & EXTENSION ENGINE
+  // STREAK MAINTENANCE & EXTENSION ENGINE (Follows real calendar days of the year)
   const maintainStreak = useCallback((activityReason = 'Daily Lock-In') => {
     const today = getTodayString();
     const yesterday = addDays(today, -1);
 
     setState((prev) => {
-      // If already active today, streak is already secured for today
-      if (prev.lastActiveDate === today) {
+      // If already active today with an active streak, streak is already secured for today
+      if (prev.lastActiveDate === today && prev.streakCount > 0) {
         return prev;
       }
 
@@ -947,15 +1089,104 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         reason: `Streak Lock-In Day #${newStreak}`,
       };
 
+      const nextBest = Math.max(prev.bestStreak || 0, newStreak);
+      const updatedBroken = (prev.brokenStreakDates || []).filter((d) => d !== today);
+
       return {
         ...prev,
         streakCount: newStreak,
+        bestStreak: nextBest,
         lastActiveDate: today,
+        brokenStreakDates: updatedBroken,
+        streakUpdatedAt: Date.now(),
         currentXP: prev.currentXP + 15,
         totalXpEarned: prev.totalXpEarned + 15,
         xpTransactions: [tx, ...prev.xpTransactions],
+        updatedAt: Date.now(),
       };
     });
+  }, [pushNotification]);
+
+  // BREAK STREAK (Manual reset or automatic missed-day break)
+  const breakStreak = useCallback((reason = 'Streak broken manually') => {
+    const today = getTodayString();
+    sound.playClick();
+    setState((prev) => {
+      const prevBest = Math.max(prev.bestStreak || 0, prev.streakCount || 0);
+      const brokenList = Array.from(new Set([...(prev.brokenStreakDates || []), today]));
+      return {
+        ...prev,
+        streakCount: 0,
+        bestStreak: prevBest,
+        lastActiveDate: '',
+        brokenStreakDates: brokenList,
+        streakUpdatedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+    });
+    pushNotification({
+      type: 'warning',
+      title: 'Streak Broken — Reset to 0 Days',
+      subtitle: `${reason}. Complete a study session or task to start Day 1 again.`,
+      badgeText: 'STREAK RESET',
+      duration: 5000,
+    });
+  }, [pushNotification]);
+
+  // Automatically check if a calendar day of the year was missed and break streak if so
+  useEffect(() => {
+    const checkMissedCalendarDay = () => {
+      const today = getTodayString();
+      const yesterday = addDays(today, -1);
+
+      setState((prev) => {
+        if (prev.streakCount <= 0) return prev;
+        if (!prev.lastActiveDate || prev.lastActiveDate === today || prev.lastActiveDate === yesterday) {
+          return prev;
+        }
+
+        // Verify whether any study session, task completion, micro-habit, or discord check-in occurred yesterday
+        const hadStudyYesterday = prev.studySessions.some((s) => s.date === yesterday);
+        const hadTaskYesterday = prev.tasks.some((t) => t.completedDates?.includes(yesterday));
+        const hadHabitYesterday = (prev.microHabits || []).some((h) =>
+          h.completedDates?.includes(yesterday)
+        );
+        const hadDiscordYesterday =
+          Boolean(prev.discordBreak?.checkIns?.[yesterday]) ||
+          Boolean(prev.discordBreak?.gtecDates?.[yesterday]);
+
+        if (hadStudyYesterday || hadTaskYesterday || hadHabitYesterday || hadDiscordYesterday) {
+          return prev;
+        }
+
+        // At least one full calendar day was missed -> streak breaks!
+        const missedDay = addDays(prev.lastActiveDate, 1);
+        const prevBest = Math.max(prev.bestStreak || 0, prev.streakCount);
+        const brokenList = Array.from(new Set([...(prev.brokenStreakDates || []), missedDay]));
+
+        pushNotification({
+          type: 'warning',
+          title: 'Streak Broken (Missed Day)',
+          subtitle: `You missed ${missedDay}. Your streak reset to 0 days — start fresh today!`,
+          badgeText: 'STREAK LOST',
+          duration: 6000,
+        });
+
+        return {
+          ...prev,
+          streakCount: 0,
+          bestStreak: prevBest,
+          lastActiveDate: '',
+          brokenStreakDates: brokenList,
+          streakUpdatedAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+      });
+    };
+
+    checkMissedCalendarDay();
+    const interval = window.setInterval(checkMissedCalendarDay, 60000);
+    return () => clearInterval(interval);
   }, [pushNotification]);
 
   // Check achievements automatically whenever state changes
@@ -1248,9 +1479,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [addStudySession, pushNotification, state.settings.xpRules.xpPer25MinStudy, state.subjects]);
 
-  // Finish study session early (Single Mode)
+  // Finish study session early (Single Mode) OR Save & Log Stopwatch Session
   const finishStudySessionEarly = useCallback(() => {
     setStudyTimer((currTimer) => {
+      if (currTimer.sessionMode === 'stopwatch') {
+        const elapsedSeconds = currTimer.stopwatchElapsedSeconds || 0;
+        if (elapsedSeconds < 5) {
+          sound.playClick();
+          return {
+            ...currTimer,
+            isActive: false,
+            stopwatchElapsedSeconds: 0,
+          };
+        }
+
+        const elapsedMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
+        const xpPer25 = state.settings.xpRules.xpPer25MinStudy || 10;
+        const xpEarned = Math.max(5, Math.round((elapsedMinutes / 25) * xpPer25));
+
+        addStudySession({
+          date: getTodayString(),
+          subjectId: currTimer.selectedSubjectId,
+          durationMinutes: elapsedMinutes,
+          notes: currTimer.sessionNotes.trim() || 'Open Stopwatch Session',
+          xpEarned,
+          method: 'timer',
+          loggedWithoutTimer: false,
+        });
+
+        sound.playTimerFinish();
+        fireConfetti();
+
+        return {
+          ...currTimer,
+          isActive: false,
+          stopwatchElapsedSeconds: 0,
+          sessionNotes: '',
+        };
+      }
+
       const elapsedSeconds = currTimer.initialDurationSeconds - currTimer.secondsRemaining;
       if (elapsedSeconds < 60) {
         sound.playClick();
@@ -1357,37 +1624,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [addStudySession, pushNotification, state.settings.xpRules.xpPer25MinStudy, state.subjects]);
 
-  // GLOBAL TIMER ENGINE (Ticks accurately)
+  // GLOBAL TIMER ENGINE (Ticks accurately for both Countdown and Open Stopwatch modes)
   useEffect(() => {
     let interval: number | null = null;
-    if (studyTimer.isActive && studyTimer.secondsRemaining > 0) {
-      interval = window.setInterval(() => {
-        setStudyTimer((prev) => {
-          if (prev.secondsRemaining <= 1) {
+    if (studyTimer.isActive) {
+      if (studyTimer.sessionMode === 'stopwatch') {
+        interval = window.setInterval(() => {
+          setStudyTimer((prev) => ({
+            ...prev,
+            stopwatchElapsedSeconds: (prev.stopwatchElapsedSeconds || 0) + 1,
+          }));
+        }, 1000);
+      } else if (studyTimer.secondsRemaining > 0) {
+        interval = window.setInterval(() => {
+          setStudyTimer((prev) => {
+            if (prev.secondsRemaining <= 1) {
+              return {
+                ...prev,
+                secondsRemaining: 0,
+                isActive: false,
+                totalSessionSecondsRemaining: Math.max(0, prev.totalSessionSecondsRemaining - 1),
+              };
+            }
             return {
               ...prev,
-              secondsRemaining: 0,
-              isActive: false,
+              secondsRemaining: prev.secondsRemaining - 1,
               totalSessionSecondsRemaining: Math.max(0, prev.totalSessionSecondsRemaining - 1),
             };
-          }
-          return {
-            ...prev,
-            secondsRemaining: prev.secondsRemaining - 1,
-            totalSessionSecondsRemaining: Math.max(0, prev.totalSessionSecondsRemaining - 1),
-          };
-        });
-      }, 1000);
+          });
+        }, 1000);
+      }
     }
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [studyTimer.isActive, studyTimer.secondsRemaining]);
+  }, [studyTimer.isActive, studyTimer.sessionMode, studyTimer.secondsRemaining]);
 
-  // Handle completion when secondsRemaining hits 0
+  // Handle completion when secondsRemaining hits 0 (Countdown / Split modes only)
   const isCompletingRef = useRef(false);
   useEffect(() => {
-    if (studyTimer.secondsRemaining === 0 && !studyTimer.isActive && !isCompletingRef.current) {
+    if (
+      studyTimer.sessionMode !== 'stopwatch' &&
+      studyTimer.secondsRemaining === 0 &&
+      !studyTimer.isActive &&
+      !isCompletingRef.current
+    ) {
       isCompletingRef.current = true;
       if (studyTimer.sessionMode === 'split') {
         completeStudyBlock();
@@ -1414,6 +1695,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resetStudyTimer = useCallback(() => {
     sound.playClick();
     setStudyTimer((prev) => {
+      if (prev.sessionMode === 'stopwatch') {
+        return {
+          ...prev,
+          isActive: false,
+          stopwatchElapsedSeconds: 0,
+        };
+      }
       if (prev.sessionMode === 'split' && prev.blocks && prev.blocks.length > 0) {
         const firstBlock = prev.blocks[0];
         const firstSecs = firstBlock.durationMinutes * 60;
@@ -1462,10 +1750,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setStudyTimer((prev) => ({ ...prev, customMinutesInput: mins }));
   }, []);
 
-  // Split Session Methods
-  const setSessionMode = useCallback((mode: 'single' | 'split') => {
+  // Star / Favorite Subject shortcut toggle
+  const toggleStarSubject = useCallback((subjectId: string) => {
     sound.playClick();
     setStudyTimer((prev) => {
+      const existing = prev.starredSubjectIds || [];
+      const nextStarred = existing.includes(subjectId)
+        ? existing.filter((id) => id !== subjectId)
+        : [...existing, subjectId];
+      return {
+        ...prev,
+        starredSubjectIds: nextStarred,
+      };
+    });
+  }, []);
+
+  // Split Session / Stopwatch / Single Mode Switcher
+  const setSessionMode = useCallback((mode: 'single' | 'split' | 'stopwatch') => {
+    sound.playClick();
+    setStudyTimer((prev) => {
+      if (mode === 'stopwatch') {
+        return {
+          ...prev,
+          isActive: false,
+          sessionMode: 'stopwatch',
+        };
+      }
       if (mode === 'split') {
         const blocks = prev.blocks && prev.blocks.length > 0 ? prev.blocks : DEFAULT_SPLIT_BLOCKS;
         const currentBlock = blocks[prev.currentBlockIndex] || blocks[0];
@@ -1473,6 +1783,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const totalSecs = blocks.reduce((sum, b) => sum + b.durationMinutes * 60, 0);
         return {
           ...prev,
+          isActive: false,
           sessionMode: 'split',
           blocks,
           currentBlockIndex: Math.min(prev.currentBlockIndex, blocks.length - 1),
@@ -1486,13 +1797,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const singleSecs = (prev.presetMinutes || 25) * 60;
         return {
           ...prev,
+          isActive: false,
           sessionMode: 'single',
+          selectedSubjectId: prev.selectedSubjectId === 'sub_general' ? (state.subjects[0]?.id || 'sub_design') : prev.selectedSubjectId,
           initialDurationSeconds: singleSecs,
           secondsRemaining: singleSecs,
         };
       }
     });
-  }, [DEFAULT_SPLIT_BLOCKS]);
+  }, [DEFAULT_SPLIT_BLOCKS, state.subjects]);
 
   const setStudyBlocks = useCallback((newBlocks: StudyBlock[]) => {
     setStudyTimer((prev) => {
@@ -1715,10 +2028,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const todayTasks = useMemo(() => {
     const todayDate = new Date();
     const todayDayOfWeek = todayDate.getDay(); // 0-6
+    const todayMonth = todayDate.getMonth() + 1; // 1-12 (11 = November)
+    const todayDayOfMonth = todayDate.getDate();
+    const daysInMonth = new Date(todayDate.getFullYear(), todayMonth, 0).getDate();
 
     return state.tasks.filter((t) => {
       if (t.repeatType === 'daily') return true;
       if (t.repeatType === 'weekly' && t.repeatDays?.includes(todayDayOfWeek)) return true;
+      if (t.repeatType === 'monthly') {
+        const monthMatches = !t.repeatMonths?.length || t.repeatMonths.includes(todayMonth);
+        const targetDay = t.repeatDayOfMonth || (t.dueDate ? Number(t.dueDate.split('-')[2]) : todayDayOfMonth);
+        const effectiveTargetDay = Math.min(targetDay || todayDayOfMonth, daysInMonth);
+        if (monthMatches && todayDayOfMonth === effectiveTargetDay) return true;
+      }
       if (t.dueDate === today) return true;
       if (!t.dueDate && !t.completed) return true;
       return false;
@@ -1742,6 +2064,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .reduce((acc, s) => acc + s.durationMinutes, 0);
   }, [state.studySessions, today]);
 
+  const examStudyAnalysis = useMemo<ExamStudyAnalysis>(() => {
+    return computeExamStudyPriorities({
+      events: state.events,
+      subjects: state.subjects,
+      studySessions: state.studySessions,
+      goals: state.goals,
+      studyPlans: state.studyPlans,
+      weeklyTargetMinutes: state.settings.studyGoals?.weeklyTargetMinutes || 900,
+      todayStr: today,
+    });
+  }, [
+    state.events,
+    state.subjects,
+    state.studySessions,
+    state.goals,
+    state.studyPlans,
+    state.settings.studyGoals?.weeklyTargetMinutes,
+    today,
+  ]);
+
   const todayGamingMinutes = useMemo(() => {
     return state.gamingSessions
       .filter((s) => s.date === today)
@@ -1763,6 +2105,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isDiscordFreeToday = useMemo(() => {
     return !!state.discordBreak.checkIns[today];
   }, [state.discordBreak.checkIns, today]);
+
+  const gtecDiscordDatesCount = useMemo(() => {
+    return Object.values(state.discordBreak.gtecDates || {}).filter(Boolean).length;
+  }, [state.discordBreak.gtecDates]);
+
+  const isGtecDiscordDayToday = useMemo(() => {
+    const weekday = parseISODate(today).getDay();
+    const isScheduledWeekday = (state.discordBreak.gtecWeekdays || []).includes(weekday);
+    const isMarkedDate = Boolean(state.discordBreak.gtecDates?.[today]);
+    return isScheduledWeekday || isMarkedDate;
+  }, [state.discordBreak.gtecWeekdays, state.discordBreak.gtecDates, today]);
 
   // TASK ACTIONS
   const addTask = useCallback((taskData: Omit<Task, 'id' | 'createdAt'>): Task => {
@@ -1844,9 +2197,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         t.id === id ? { ...t, completed: isNowCompleted, completedDates } : t
       );
 
+      const hasAnyCompletedTaskToday = updatedTasks.some(
+        (t) => t.completedDates?.includes(todayStr) || (t.completed && t.dueDate === todayStr)
+      );
+
+      const updatedMicroHabits = (prev.microHabits || []).map((habit) => {
+        if (!habit.autoCompleteOnTask) return habit;
+        const dates = habit.completedDates || [];
+        if (isNowCompleted) {
+          if (dates.includes(todayStr)) return habit;
+          return { ...habit, completedDates: [...dates, todayStr] };
+        }
+        if (!hasAnyCompletedTaskToday && dates.includes(todayStr)) {
+          return { ...habit, completedDates: dates.filter((d) => d !== todayStr) };
+        }
+        return habit;
+      });
+
       const nextState = {
         ...prev,
         tasks: updatedTasks,
+        microHabits: updatedMicroHabits,
+        updatedAt: Date.now(),
       };
 
       setTimeout(() => checkAchievements(nextState), 200);
@@ -1933,6 +2305,153 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
     sound.playClick();
   }, []);
+
+  // DAILY JOURNAL ACTIONS
+  const addJournalEntry = useCallback(
+    (entryData: Omit<JournalEntry, 'id' | 'createdAt' | 'updatedAt'>): JournalEntry => {
+      const now = Date.now();
+      const newEntry: JournalEntry = {
+        ...entryData,
+        id: 'jrn_' + now + '_' + Math.random().toString(36).substring(2, 6),
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        journalEntries: [newEntry, ...(prev.journalEntries || [])],
+        updatedAt: now,
+      }));
+      sound.playTaskComplete();
+      pushNotification({
+        type: 'info',
+        title: 'Journal Entry Saved',
+        subtitle: newEntry.title || `Entry for ${newEntry.date} saved to your computer.`,
+        icon: 'BookOpen',
+        badgeText: 'JOURNAL',
+        duration: 3500,
+      });
+      return newEntry;
+    },
+    [pushNotification]
+  );
+
+  const updateJournalEntry = useCallback((id: string, updates: Partial<JournalEntry>) => {
+    const now = Date.now();
+    setState((prev) => ({
+      ...prev,
+      journalEntries: (prev.journalEntries || []).map((entry) =>
+        entry.id === id ? { ...entry, ...updates, updatedAt: now } : entry
+      ),
+      updatedAt: now,
+    }));
+    sound.playClick();
+    pushNotification({
+      type: 'info',
+      title: 'Journal Entry Updated',
+      subtitle: updates.title ? `"${updates.title}" saved.` : 'Your changes are autosaved.',
+      icon: 'Check',
+      badgeText: 'JOURNAL',
+      duration: 2500,
+    });
+  }, [pushNotification]);
+
+  const deleteJournalEntry = useCallback((id: string) => {
+    const now = Date.now();
+    setState((prev) => ({
+      ...prev,
+      journalEntries: (prev.journalEntries || []).filter((entry) => entry.id !== id),
+      updatedAt: now,
+    }));
+    sound.playClick();
+  }, []);
+
+  // DAILY MICRO-HABITS ACTIONS
+  const addMicroHabit = useCallback(
+    (habitData: Omit<MicroHabit, 'id' | 'createdAt' | 'completedDates'>): MicroHabit => {
+      const todayStr = getTodayString();
+      const newHabit: MicroHabit = {
+        ...habitData,
+        id: 'mh_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        completedDates: [],
+        createdAt: todayStr,
+      };
+      setState((prev) => ({
+        ...prev,
+        microHabits: [...(prev.microHabits || []), newHabit],
+        updatedAt: Date.now(),
+      }));
+      sound.playClick();
+      pushNotification({
+        type: 'info',
+        title: 'Micro-Habit Added',
+        subtitle: newHabit.title,
+        icon: 'Sparkles',
+        badgeText: 'MICRO-HABIT',
+        duration: 3000,
+      });
+      return newHabit;
+    },
+    [pushNotification]
+  );
+
+  const updateMicroHabit = useCallback((id: string, updates: Partial<MicroHabit>) => {
+    setState((prev) => ({
+      ...prev,
+      microHabits: (prev.microHabits || []).map((h) => (h.id === id ? { ...h, ...updates } : h)),
+      updatedAt: Date.now(),
+    }));
+  }, []);
+
+  const deleteMicroHabit = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      microHabits: (prev.microHabits || []).filter((h) => h.id !== id),
+      updatedAt: Date.now(),
+    }));
+    sound.playClick();
+  }, []);
+
+  const toggleMicroHabit = useCallback(
+    (id: string, dateStr?: string) => {
+      const targetDate = dateStr || getTodayString();
+      const todayStr = getTodayString();
+      let completedTitle: string | null = null;
+
+      setState((prev) => {
+        const habits = prev.microHabits || [];
+        const target = habits.find((h) => h.id === id);
+        if (!target) return prev;
+
+        const existingDates = target.completedDates || [];
+        const alreadyDone = existingDates.includes(targetDate);
+        const nextDates = alreadyDone
+          ? existingDates.filter((d) => d !== targetDate)
+          : [...existingDates, targetDate];
+
+        if (!alreadyDone && targetDate === todayStr) {
+          completedTitle = target.title;
+        }
+
+        return {
+          ...prev,
+          microHabits: habits.map((h) =>
+            h.id === id ? { ...h, completedDates: nextDates } : h
+          ),
+          updatedAt: Date.now(),
+        };
+      });
+
+      if (completedTitle) {
+        sound.playTaskComplete();
+        fireConfetti();
+        setTimeout(() => awardXp(10, `Micro-Habit: ${completedTitle}`), 50);
+        setTimeout(() => maintainStreak(`Micro-Habit: ${completedTitle}`), 100);
+      } else {
+        sound.playClick();
+      }
+    },
+    [awardXp, maintainStreak]
+  );
 
   // QUIZ ACTIONS
   const addQuiz = useCallback(
@@ -2778,6 +3297,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [awardXp, pushNotification]);
 
+  const toggleGtecWeekday = useCallback((weekday: number) => {
+    sound.playClick();
+    setState((prev) => {
+      const current = prev.discordBreak.gtecWeekdays || [];
+      const nextWeekdays = current.includes(weekday)
+        ? current.filter((d) => d !== weekday)
+        : [...current, weekday].sort((a, b) => a - b);
+      return {
+        ...prev,
+        discordBreak: {
+          ...prev.discordBreak,
+          gtecWeekdays: nextWeekdays,
+        },
+        updatedAt: Date.now(),
+      };
+    });
+  }, []);
+
+  const toggleGtecDate = useCallback(
+    (dateStr: string, note?: string) => {
+      sound.playClick();
+      setState((prev) => {
+        const currentDates = prev.discordBreak.gtecDates || {};
+        const isAdding = !currentDates[dateStr] || Boolean(note && note.trim());
+        const updatedDates = {
+          ...currentDates,
+          [dateStr]: note && note.trim() ? true : !currentDates[dateStr],
+        };
+        const currentLogs = prev.discordBreak.gtecLogs || [];
+        let updatedLogs = currentLogs;
+
+        if (updatedDates[dateStr]) {
+          const cleanNote = note?.trim() || 'Used Discord for GTEC';
+          const existingIdx = currentLogs.findIndex((l) => l.date === dateStr);
+          if (existingIdx >= 0) {
+            updatedLogs = currentLogs.map((l, idx) =>
+              idx === existingIdx ? { ...l, note: cleanNote } : l
+            );
+          } else {
+            updatedLogs = [
+              {
+                id: 'gtec_' + Date.now(),
+                date: dateStr,
+                note: cleanNote,
+              },
+              ...currentLogs,
+            ];
+          }
+        } else {
+          updatedLogs = currentLogs.filter((l) => l.date !== dateStr);
+        }
+
+        return {
+          ...prev,
+          discordBreak: {
+            ...prev.discordBreak,
+            gtecDates: updatedDates,
+            gtecLogs: updatedLogs,
+          },
+          updatedAt: Date.now(),
+        };
+      });
+
+      if (dateStr === getTodayString()) {
+        pushNotification({
+          type: 'info',
+          title: 'GTEC Discord Day Updated',
+          subtitle: 'GTEC Discord usage is exempt from your Discord Break.',
+          icon: 'ShieldCheck',
+          badgeText: 'GTEC',
+          duration: 3500,
+        });
+      }
+    },
+    [pushNotification]
+  );
+
   // REMINDERS
   const addReminder = useCallback((reminderData: Omit<ReminderItem, 'id'>) => {
     const newRem: ReminderItem = {
@@ -3034,6 +3630,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             tags: payload.tags || ['jarvis'],
           });
           executedCount++;
+        } else if (type === 'create_journal_entry') {
+          const payload = act.payload || act;
+          addJournalEntry({
+            date: payload.date || getTodayString(),
+            title: payload.title || 'Daily Reflection',
+            content: payload.content || '',
+            mood: payload.mood || 'good',
+            highlights: Array.isArray(payload.highlights) ? payload.highlights : [],
+            tags: Array.isArray(payload.tags) ? payload.tags : [],
+          });
+          executedCount++;
         } else if (type === 'create_study_plan') {
           const payload = act.payload || act;
           addStudyPlan({
@@ -3097,6 +3704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resetStudyTimer,
       toggleFocusMode,
       addNote,
+      addJournalEntry,
       addStudyPlan,
       addQuiz,
       addGoal,
@@ -3337,6 +3945,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         },
       });
+      // Evaluate Exam-Driven Study Session Reminders (Midterms Mar 3-5 & EOY May 24-26)
+      notificationManager.checkExamStudyReminders(examStudyAnalysis, {
+        enabled: notifSettings?.examStudyRemindersEnabled !== false,
+        reminderTime: notifSettings?.examStudyReminderTime || '16:00',
+        snoozedUntil: notifSettings?.examStudySnoozedUntil,
+        isTimerActive: studyTimer.isActive,
+        todayStudyMinutes,
+        browserNotifications: notifSettings?.browserNotifications ?? true,
+        onTriggerExamAlert: (alert) => {
+          if (notifSettings?.soundAlert !== false) {
+            sound.playNotification();
+          }
+
+          pushNotification({
+            type: 'exam_study_reminder',
+            title: alert.title,
+            subtitle: alert.subtitle,
+            icon: 'BookOpen',
+            badgeText: 'EXAM STUDY PRIORITY',
+            subjectId: alert.subjectId,
+            duration: 10000,
+          });
+
+          if (
+            notifSettings?.voiceAnnounce !== false &&
+            state.settings.jarvis?.voiceFeedbackEnabled !== false
+          ) {
+            setTimeout(() => {
+              speakJarvisText(alert.voiceMessage);
+            }, 800);
+          }
+        },
+      });
     };
 
     // Run check immediately on mount and every 20 seconds
@@ -3348,6 +3989,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     state.tasks,
     state.settings.notifications,
     state.settings.jarvis?.voiceFeedbackEnabled,
+    examStudyAnalysis,
+    studyTimer.isActive,
+    todayStudyMinutes,
     pushNotification,
     speakJarvisText,
   ]);
@@ -3404,6 +4048,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }, 500);
     }
   }, [pushNotification, speakJarvisText, state.settings.notifications?.voiceAnnounce]);
+
+  const startStudyForSubject = useCallback(
+    (subjectId: string, durationMinutes = 35, autoStart = false) => {
+      const mins = Math.max(5, Math.min(240, durationMinutes));
+      const seconds = mins * 60;
+      sound.playClick();
+      setStudyTimer((prev) => ({
+        ...prev,
+        sessionMode: 'single',
+        selectedSubjectId: subjectId,
+        presetMinutes: mins,
+        secondsRemaining: seconds,
+        initialDurationSeconds: seconds,
+        totalSessionInitialSeconds: seconds,
+        totalSessionSecondsRemaining: seconds,
+        isActive: autoStart,
+      }));
+      setTargetNavTab('study');
+    },
+    []
+  );
+
+  const triggerExamStudyReminderNow = useCallback(() => {
+    const payload = notificationManager.buildExamStudyAlertPayload(examStudyAnalysis);
+    if (!payload) return;
+
+    sound.playNotification();
+    if (state.settings.notifications?.browserNotifications !== false) {
+      notificationManager.sendBrowserNotification(
+        payload.title,
+        payload.subtitle,
+        `exam_study_manual_${Date.now()}`
+      );
+    }
+
+    pushNotification({
+      type: 'exam_study_reminder',
+      title: payload.title,
+      subtitle: `${payload.subtitle} (Click to start timer)`,
+      icon: 'BookOpen',
+      badgeText: 'EXAM STUDY PRIORITY',
+      subjectId: payload.subjectId,
+      duration: 10000,
+    });
+
+    if (state.settings.notifications?.voiceAnnounce !== false) {
+      setTimeout(() => {
+        speakJarvisText(payload.voiceMessage);
+      }, 400);
+    }
+  }, [
+    examStudyAnalysis,
+    pushNotification,
+    speakJarvisText,
+    state.settings.notifications?.browserNotifications,
+    state.settings.notifications?.voiceAnnounce,
+  ]);
+
+  const snoozeExamStudyReminder = useCallback(
+    (minutes = 60) => {
+      const snoozedUntil = Date.now() + minutes * 60 * 1000;
+      updateSettings({
+        notifications: {
+          ...state.settings.notifications,
+          examStudySnoozedUntil: snoozedUntil,
+        },
+      });
+      pushNotification({
+        type: 'info',
+        title: 'Study Reminder Snoozed',
+        subtitle: `Paused exam priority reminders for ${minutes} minutes.`,
+        icon: 'Clock',
+        badgeText: 'SNOOZED',
+        duration: 3000,
+      });
+    },
+    [pushNotification, state.settings.notifications, updateSettings]
+  );
 
   const testJarvisVoice = useCallback((sampleText?: string) => {
     speechEngine.testVoice(sampleText);
@@ -3493,6 +4215,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     completedTasksCountToday,
     discordFreeDaysCount,
     isDiscordFreeToday,
+    isGtecDiscordDayToday,
+    gtecDiscordDatesCount,
     notifications,
     dismissNotification,
     pushNotification,
@@ -3512,6 +4236,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     finishStudySessionEarly,
     completeStudySession,
     setSessionMode,
+    toggleStarSubject,
     setStudyBlocks,
     addStudyBlock,
     updateStudyBlock,
@@ -3529,6 +4254,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNote,
     updateNote,
     deleteNote,
+    addJournalEntry,
+    updateJournalEntry,
+    deleteJournalEntry,
+    addMicroHabit,
+    updateMicroHabit,
+    deleteMicroHabit,
+    toggleMicroHabit,
     addQuiz,
     deleteQuiz,
     recordQuizAttempt,
@@ -3559,6 +4291,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notificationPermission,
     requestNotificationPermission,
     testEventNotification,
+    examStudyAnalysis,
+    startStudyForSubject,
+    triggerExamStudyReminderNow,
+    snoozeExamStudyReminder,
     testJarvisVoice,
     getAvailableVoices,
     setJarvisVoice,
@@ -3586,6 +4322,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncStatus,
     lastSyncTime,
     signInWithEmailPassword,
+    signUpWithEmailPassword,
     signInWithGoogle,
     signOutUser,
     flushCloudSync,
@@ -3599,11 +4336,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     redeemReward,
     toggleDiscordCheckIn,
     addDiscordReflection,
+    toggleGtecWeekday,
+    toggleGtecDate,
     addReminder,
     updateReminder,
     deleteReminder,
     awardXp,
     maintainStreak,
+    breakStreak,
     updateSettings,
     resetAllData,
     importData,

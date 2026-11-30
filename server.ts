@@ -40,6 +40,214 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+interface DailyWisdomQuote {
+  id: string;
+  quote: string;
+  author: string;
+  category: 'football' | 'wwe' | 'anime';
+  sourceLabel: string;
+  takeaway: string;
+}
+
+const DAILY_WISDOM_QUOTES: DailyWisdomQuote[] = [
+  {
+    id: 'fb_1',
+    quote: 'Dreams are not what you see in your sleep; they are the things that keep you awake working toward them.',
+    author: 'Cristiano Ronaldo',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Turn big exam goals into focused daily study blocks.',
+  },
+  {
+    id: 'wwe_1',
+    quote: 'Hustle, Loyalty, Respect. Outwork everybody in the room, even when nobody is watching.',
+    author: 'John Cena',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Quiet solo revision compounds faster than cramming.',
+  },
+  {
+    id: 'an_1',
+    quote: 'A dropout will beat a genius through hard work.',
+    author: 'Rock Lee',
+    category: 'anime',
+    sourceLabel: 'Anime · Naruto',
+    takeaway: 'Consistent daily practice beats natural talent that slacks off.',
+  },
+  {
+    id: 'fb_2',
+    quote: 'It took me 17 years and 114 days to become an overnight success. Day by day, you keep improving.',
+    author: 'Lionel Messi',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Every small study session adds up over the school year.',
+  },
+  {
+    id: 'wwe_2',
+    quote: "Success isn't always about greatness. It's about consistency. Consistent hard work leads to success.",
+    author: 'Dwayne "The Rock" Johnson',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Protect your daily streak even on low-energy days.',
+  },
+  {
+    id: 'an_2',
+    quote: 'Taking notes, studying the details, and refusing to quit—that is how you turn small steps into real strength.',
+    author: 'Izuku Midoriya',
+    category: 'anime',
+    sourceLabel: 'Anime · My Hero Academia',
+    takeaway: 'Review your error logs and syllabus details step by step.',
+  },
+  {
+    id: 'fb_3',
+    quote: 'Success is no accident. It is hard work, perseverance, learning, studying, and sacrifice.',
+    author: 'Pelé',
+    category: 'football',
+    sourceLabel: 'Football Legend',
+    takeaway: 'Great grades are built during ordinary weekday afternoons.',
+  },
+  {
+    id: 'wwe_3',
+    quote: 'Finish the story—not in one giant leap, but by winning the small battles every single day.',
+    author: 'Cody Rhodes',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Check off one priority task at a time to build momentum.',
+  },
+  {
+    id: 'an_3',
+    quote: 'If you want to be the last one standing, sharpen your fundamentals every single day.',
+    author: 'Tobio Kageyama',
+    category: 'anime',
+    sourceLabel: 'Anime · Haikyuu!!',
+    takeaway: 'Master core formulas and vocabulary before chasing shortcuts.',
+  },
+  {
+    id: 'fb_4',
+    quote: 'Talent without discipline and daily work means nothing. Stay focused on the process.',
+    author: 'Kylian Mbappé',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Trust your study schedule and ignore distractions.',
+  },
+  {
+    id: 'wwe_4',
+    quote: "Don't just show up—be the hardest worker in the room until your preparation speaks for itself.",
+    author: 'Bianca Belair',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Walk into midterms knowing you put the hours in.',
+  },
+  {
+    id: 'an_4',
+    quote: 'Effort means nothing unless you believe in yourself and keep pushing past yesterday’s limit.',
+    author: 'Might Guy',
+    category: 'anime',
+    sourceLabel: 'Anime · Naruto',
+    takeaway: 'Try adding five extra focused minutes to your timer today.',
+  },
+  {
+    id: 'fb_5',
+    quote: 'Pressure is a privilege when you have prepared properly. Trust the work you put in before the big day.',
+    author: 'Jude Bellingham',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Preparation turns exam anxiety into calm confidence.',
+  },
+  {
+    id: 'wwe_5',
+    quote: 'Adapt, outwork everyone, and rebuild yourself every time you fall short.',
+    author: 'Seth Rollins',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Use tough practice quizzes to pinpoint what to revise next.',
+  },
+  {
+    id: 'an_5',
+    quote: 'Whether you win or lose, looking back and learning from the experience is part of life. Go beyond—Plus Ultra!',
+    author: 'All Might',
+    category: 'anime',
+    sourceLabel: 'Anime · My Hero Academia',
+    takeaway: 'Treat every practice test as feedback for your next attempt.',
+  },
+  {
+    id: 'fb_6',
+    quote: 'Every detail matters—how you sleep, how you train, how you focus. Consistency separates good from great.',
+    author: 'Erling Haaland',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Good sleep and focused routines fuel sharper recall.',
+  },
+  {
+    id: 'wwe_6',
+    quote: 'Getting knocked down is not failure. Walking away without learning and improving is.',
+    author: 'Drew McIntyre',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'If you miss a day, reset right away and start Day 1.',
+  },
+  {
+    id: 'an_6',
+    quote: 'Push past your limits one training session at a time. Power comes in response to a need, not a desire.',
+    author: 'Goku',
+    category: 'anime',
+    sourceLabel: 'Anime · Dragon Ball Z',
+    takeaway: 'Challenge yourself with harder past-paper problems.',
+  },
+  {
+    id: 'fb_7',
+    quote: 'The hardest moments build the strongest mindset. Never stop believing in what steady work can build.',
+    author: 'Luka Modrić',
+    category: 'football',
+    sourceLabel: 'Football Player',
+    takeaway: 'Stay steady through long study stretches—momentum follows.',
+  },
+  {
+    id: 'wwe_7',
+    quote: "Size and odds don't decide your limit. Preparation, heart, and refusal to quit do.",
+    author: 'Rey Mysterio',
+    category: 'wwe',
+    sourceLabel: 'WWE Superstar',
+    takeaway: 'Big syllabuses shrink fast when broken into daily habits.',
+  },
+  {
+    id: 'an_7',
+    quote: 'When the goal is high enough, complaining does not help—only daily discipline does.',
+    author: 'Roronoa Zoro',
+    category: 'anime',
+    sourceLabel: 'Anime · One Piece',
+    takeaway: 'Lock in on what needs doing right now and finish strong.',
+  },
+];
+
+// Daily Wisdom Quote API (rotates deterministically by calendar date; supports category filter & offset)
+app.get('/api/daily-wisdom', (req, res) => {
+  const dateParam = typeof req.query.date === 'string' && req.query.date
+    ? req.query.date
+    : new Date().toISOString().split('T')[0];
+  const categoryParam = typeof req.query.category === 'string' ? req.query.category : 'all';
+  const offsetParam = Number(req.query.offset) || 0;
+
+  const pool =
+    categoryParam === 'football' || categoryParam === 'wwe' || categoryParam === 'anime'
+      ? DAILY_WISDOM_QUOTES.filter((q) => q.category === categoryParam)
+      : DAILY_WISDOM_QUOTES;
+
+  // Deterministic numeric hash from YYYY-MM-DD so each day gets a distinct quote
+  let hash = 0;
+  for (let i = 0; i < dateParam.length; i++) {
+    hash = (hash * 31 + dateParam.charCodeAt(i)) >>> 0;
+  }
+
+  const index = Math.abs(hash + offsetParam) % pool.length;
+  const selected = pool[index];
+
+  res.json({
+    date: dateParam,
+    ...selected,
+  });
+});
+
 // Helper for local rule-based parsing in case Gemini API key is missing or offline
 function fallbackJarvisCommand(command: string, context: any) {
   const lower = command.toLowerCase().trim();
@@ -226,12 +434,13 @@ ACTION TYPES & PAYLOAD SCHEMAS:
 - stop_timer: {}
 - create_study_plan: { title: string, subjectId?: string, examDate: string, dailyMinutes: number, sessions: { date: string, minutes: number, topic: string }[] }
 - create_note: { title: string, subjectId?: string, content: string, tags?: string[] }
+- create_journal_entry: { date?: string, title: string, content: string, mood?: "great" | "good" | "okay" | "rough" | "tired", highlights?: string[] }
 - create_quiz: { topic: string, subjectId?: string, questions: { question: string, type: "multiple_choice" | "true_false" | "short_answer", options?: string[], correctAnswer: string, explanation: string }[] }
 - update_goal: { title: string, targetMinutes?: number, subjectId?: string }
 - award_xp: { amount: number, reason: string }
 - add_subject: { name: string, code?: string, color?: string, icon?: string }
 - explain_topic: { topic: string, explanation: string, keyConcepts: string[] }
-- navigate: { tab: "dashboard" | "calendar" | "tasks" | "study" | "subjects" | "ai_study" | "rewards" | "achievements" | "stats" | "settings" | "jarvis" }
+- navigate: { tab: "dashboard" | "calendar" | "tasks" | "journal" | "study" | "subjects" | "ai_study" | "rewards" | "achievements" | "stats" | "settings" | "jarvis" }
 
 Always return valid JSON strictly adhering to the response schema.`;
 

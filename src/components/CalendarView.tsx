@@ -9,6 +9,10 @@ import {
   formatTimeDisplay,
   getTodayString,
   addDays,
+  getDaysDiff,
+  MONTH_OPTIONS,
+  getDaysInMonth,
+  parseDateParts,
 } from '../lib/dateUtils';
 import { EventModal } from './modals/EventModal';
 import { TaskModal } from './modals/TaskModal';
@@ -48,6 +52,15 @@ export const CalendarView: React.FC = () => {
 
   const monthName = currentDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const todayStr = getTodayString();
+  const todayYear = Number(todayStr.slice(0, 4)) || new Date().getFullYear();
+  const midtermYear = todayStr > `${todayYear}-03-05` ? todayYear + 1 : todayYear;
+  const eoyYear = todayStr > `${todayYear}-05-26` ? todayYear + 1 : todayYear;
+
+  const jumpToDate = (targetYear: number, targetMonthZeroBased: number, targetDay: number) => {
+    const d = new Date(targetYear, targetMonthZeroBased, targetDay);
+    setCurrentDate(d);
+    setSelectedDateStr(formatDateToISO(d));
+  };
 
   // Navigation handlers
   const handlePrev = () => {
@@ -93,7 +106,19 @@ export const CalendarView: React.FC = () => {
   // Helper to get events & tasks for any date
   const getItemsForDate = (dateStr: string) => {
     const events = state.events.filter((e) => e.date === dateStr);
-    const tasks = state.tasks.filter((t) => t.dueDate === dateStr);
+    const { year: dYear, month: dMonth, day: dDay } = parseDateParts(dateStr);
+    const maxDay = getDaysInMonth(dYear, dMonth);
+
+    const tasks = state.tasks.filter((t) => {
+      if (t.dueDate === dateStr) return true;
+      if (t.repeatType === 'monthly') {
+        const monthMatches = !t.repeatMonths?.length || t.repeatMonths.includes(dMonth);
+        const targetDay = t.repeatDayOfMonth || (t.dueDate ? parseDateParts(t.dueDate).day : 1);
+        const effectiveTargetDay = Math.min(targetDay, maxDay);
+        return monthMatches && dDay === effectiveTargetDay;
+      }
+      return false;
+    });
     return { events, tasks };
   };
 
@@ -158,6 +183,21 @@ export const CalendarView: React.FC = () => {
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
+            <select
+              aria-label="Jump to month"
+              value={month + 1}
+              onChange={(e) => {
+                const targetMonthOneBased = Number(e.target.value);
+                jumpToDate(year, targetMonthOneBased - 1, 1);
+              }}
+              className="px-2.5 py-2 text-xs font-bold text-zinc-200 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 focus:outline-none focus:border-indigo-500"
+            >
+              {MONTH_OPTIONS.map((m) => (
+                <option key={m.number} value={m.number}>
+                  {m.number} - {m.name}
+                </option>
+              ))}
+            </select>
             <button
               onClick={handleToday}
               className="px-3 py-2 text-xs font-bold text-zinc-300 hover:text-white rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 transition-colors"
@@ -179,6 +219,30 @@ export const CalendarView: React.FC = () => {
           >
             <Plus className="w-4 h-4" />
             <span>Add Event</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Exam Window Quick Jumps */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-zinc-900/90 border border-zinc-800 rounded-2xl">
+        <div className="flex items-center gap-2 text-xs text-zinc-300 font-semibold">
+          <BookOpen className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>Exam Schedule:</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => jumpToDate(midtermYear, 2, 3)}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold font-mono bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 transition-colors cursor-pointer"
+          >
+            Midterms: Mar 3–5, {midtermYear} ({getDaysDiff(todayStr, `${midtermYear}-03-03`)}d)
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToDate(eoyYear, 4, 24)}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold font-mono bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/30 transition-colors cursor-pointer"
+          >
+            End of Year: May 24–26, {eoyYear} ({getDaysDiff(todayStr, `${eoyYear}-05-24`)}d)
           </button>
         </div>
       </div>

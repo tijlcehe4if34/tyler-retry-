@@ -1,4 +1,4 @@
-import { AppState, CustomChecklist, GameItem, RewardItem, Subject, Task, CalendarEvent, Achievement, ReminderItem, StudySession } from '../types';
+import { AppState, CustomChecklist, GameItem, RewardItem, Subject, Task, CalendarEvent, Achievement, ReminderItem, StudySession, MicroHabit } from '../types';
 import { getTodayString, addDays } from './dateUtils';
 
 const STORAGE_KEY = 'tyler_personal_stuff_os_clean_v1';
@@ -236,10 +236,133 @@ export const DEFAULT_ACHIEVEMENTS: Achievement[] = [
 
 export const DEFAULT_REMINDERS: ReminderItem[] = [];
 
+export function getDefaultMicroHabits(todayStr: string): MicroHabit[] {
+  return [
+    {
+      id: 'mh_finish_task',
+      title: 'Finish at least 1 daily task',
+      targetLabel: 'Auto-tracks tasks',
+      category: 'Focus',
+      completedDates: [],
+      autoCompleteOnTask: true,
+      createdAt: todayStr,
+    },
+    {
+      id: 'mh_water',
+      title: 'Drink 1 glass of water before studying',
+      targetLabel: '1 min',
+      category: 'Health',
+      completedDates: [addDays(todayStr, -2), addDays(todayStr, -1)],
+      autoCompleteOnTask: false,
+      createdAt: todayStr,
+    },
+    {
+      id: 'mh_flashcards',
+      title: 'Review 5 flashcards or notes',
+      targetLabel: '5 mins',
+      category: 'Study',
+      completedDates: [addDays(todayStr, -1)],
+      autoCompleteOnTask: false,
+      createdAt: todayStr,
+    },
+    {
+      id: 'mh_desk',
+      title: 'Clear desk & prep tomorrow bag',
+      targetLabel: '2 mins',
+      category: 'Personal',
+      completedDates: [],
+      autoCompleteOnTask: false,
+      createdAt: todayStr,
+    },
+  ];
+}
+
+export function getDefaultExamEvents(todayStr: string): CalendarEvent[] {
+  const todayYear = Number(todayStr.slice(0, 4)) || new Date().getFullYear();
+  const midtermYear = todayStr > `${todayYear}-03-05` ? todayYear + 1 : todayYear;
+  const eoyYear = todayStr > `${todayYear}-05-26` ? todayYear + 1 : todayYear;
+
+  return [
+    {
+      id: `ev_midterm_${midtermYear}_03_03`,
+      title: 'Midterm Exams — Day 1',
+      date: `${midtermYear}-03-03`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `Midterm examination window (March 3–5, ${midtermYear})`,
+      color: '#f43f5e',
+    },
+    {
+      id: `ev_midterm_${midtermYear}_03_04`,
+      title: 'Midterm Exams — Day 2',
+      date: `${midtermYear}-03-04`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `Midterm examination window (March 3–5, ${midtermYear})`,
+      color: '#f43f5e',
+    },
+    {
+      id: `ev_midterm_${midtermYear}_03_05`,
+      title: 'Midterm Exams — Day 3',
+      date: `${midtermYear}-03-05`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `Final day of Midterm exams (March 3–5, ${midtermYear})`,
+      color: '#f43f5e',
+    },
+    {
+      id: `ev_eoy_${eoyYear}_05_24`,
+      title: 'End-of-Year Exams — Day 1',
+      date: `${eoyYear}-05-24`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `End-of-Year examination window (May 24–26, ${eoyYear})`,
+      color: '#8b5cf6',
+    },
+    {
+      id: `ev_eoy_${eoyYear}_05_25`,
+      title: 'End-of-Year Exams — Day 2',
+      date: `${eoyYear}-05-25`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `End-of-Year examination window (May 24–26, ${eoyYear})`,
+      color: '#8b5cf6',
+    },
+    {
+      id: `ev_eoy_${eoyYear}_05_26`,
+      title: 'End-of-Year Exams — Day 3',
+      date: `${eoyYear}-05-26`,
+      startTime: '08:30',
+      endTime: '15:30',
+      category: 'exam',
+      priority: 'urgent',
+      reminder: true,
+      description: `Final day of End-of-Year exams (May 24–26, ${eoyYear})`,
+      color: '#8b5cf6',
+    },
+  ];
+}
+
 export function getInitialState(): AppState {
   const today = getTodayString();
   const tomorrow = addDays(today, 1);
   const nextWeek = addDays(today, 6);
+  const examEvents = getDefaultExamEvents(today);
 
   const initialTasks: Task[] = [
     {
@@ -528,7 +651,7 @@ export function getInitialState(): AppState {
 
   return {
     tasks: initialTasks,
-    events: initialEvents,
+    events: [...initialEvents, ...examEvents],
     subjects: DEFAULT_SUBJECTS,
     games: DEFAULT_GAMES,
     studySessions: initialStudySessions,
@@ -542,6 +665,9 @@ export function getInitialState(): AppState {
       startDate: today,
       targetDays: 30,
       checkIns: {},
+      gtecWeekdays: [],
+      gtecDates: {},
+      gtecLogs: [],
     },
     xpTransactions: [],
     notes: [
@@ -568,6 +694,8 @@ export function getInitialState(): AppState {
         updatedAt: today,
       },
     ],
+    journalEntries: [],
+    microHabits: getDefaultMicroHabits(today),
     quizzes: [],
     quizAttempts: [],
     studyPlans: [],
@@ -639,6 +767,8 @@ export function getInitialState(): AppState {
         notifyBeforeMinutes: 15,
         soundAlert: true,
         voiceAnnounce: true,
+        examStudyRemindersEnabled: true,
+        examStudyReminderTime: '16:00',
       },
       jarvis: {
         wakeWordEnabled: true,
@@ -653,7 +783,11 @@ export function getInitialState(): AppState {
     currentXP: 180,
     totalXpEarned: 180,
     streakCount: 4,
+    bestStreak: 4,
     lastActiveDate: today,
+    brokenStreakDates: [],
+    streakUpdatedAt: 0,
+    seededExams2027: true,
   };
 }
 
@@ -674,11 +808,22 @@ export function loadAppState(): AppState {
     }
     const parsed = JSON.parse(raw) as AppState;
     const defaultState = getInitialState();
+    const today = getTodayString();
+    const baseEvents = Array.isArray(parsed.events) ? parsed.events : defaultState.events;
+    let mergedEvents = baseEvents;
+    if (!parsed.seededExams2027) {
+      const existingIds = new Set(baseEvents.map((e) => e.id));
+      const missingExams = getDefaultExamEvents(today).filter((ev) => !existingIds.has(ev.id));
+      if (missingExams.length > 0) {
+        mergedEvents = [...baseEvents, ...missingExams];
+      }
+    }
+
     return {
       ...defaultState,
       ...parsed,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : defaultState.tasks,
-      events: Array.isArray(parsed.events) ? parsed.events : defaultState.events,
+      events: mergedEvents,
       subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0
         ? parsed.subjects
         : defaultState.subjects,
@@ -696,6 +841,10 @@ export function loadAppState(): AppState {
       achievements: Array.isArray(parsed.achievements) ? parsed.achievements : defaultState.achievements,
       reminders: Array.isArray(parsed.reminders) ? parsed.reminders : defaultState.reminders,
       notes: Array.isArray(parsed.notes) ? parsed.notes : defaultState.notes,
+      journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [],
+      microHabits: Array.isArray(parsed.microHabits)
+        ? parsed.microHabits
+        : defaultState.microHabits,
       quizzes: Array.isArray(parsed.quizzes) ? parsed.quizzes : defaultState.quizzes,
       quizAttempts: Array.isArray(parsed.quizAttempts) ? parsed.quizAttempts : defaultState.quizAttempts,
       studyPlans: Array.isArray(parsed.studyPlans) ? parsed.studyPlans : defaultState.studyPlans,
@@ -740,11 +889,24 @@ export function loadAppState(): AppState {
       discordBreak: {
         ...defaultState.discordBreak,
         ...(parsed.discordBreak || {}),
+        gtecWeekdays: Array.isArray(parsed.discordBreak?.gtecWeekdays)
+          ? parsed.discordBreak.gtecWeekdays
+          : [],
+        gtecDates: parsed.discordBreak?.gtecDates || {},
+        gtecLogs: Array.isArray(parsed.discordBreak?.gtecLogs)
+          ? parsed.discordBreak.gtecLogs
+          : [],
       },
       currentXP: typeof parsed.currentXP === 'number' ? parsed.currentXP : defaultState.currentXP,
       totalXpEarned: typeof parsed.totalXpEarned === 'number' ? parsed.totalXpEarned : defaultState.totalXpEarned,
       streakCount: typeof parsed.streakCount === 'number' ? parsed.streakCount : defaultState.streakCount,
-      lastActiveDate: parsed.lastActiveDate || defaultState.lastActiveDate,
+      bestStreak: typeof parsed.bestStreak === 'number'
+        ? Math.max(parsed.bestStreak, typeof parsed.streakCount === 'number' ? parsed.streakCount : 0)
+        : (typeof parsed.streakCount === 'number' ? parsed.streakCount : defaultState.streakCount),
+      lastActiveDate: parsed.lastActiveDate !== undefined ? parsed.lastActiveDate : defaultState.lastActiveDate,
+      brokenStreakDates: Array.isArray(parsed.brokenStreakDates) ? parsed.brokenStreakDates : [],
+      streakUpdatedAt: typeof parsed.streakUpdatedAt === 'number' ? parsed.streakUpdatedAt : 0,
+      seededExams2027: true,
       updatedAt: parsed.updatedAt || Date.now(),
     };
   } catch (err) {

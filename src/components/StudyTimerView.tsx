@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { formatMinutes, formatNiceDate, getTodayString } from '../lib/dateUtils';
+import {
+  formatMinutes,
+  formatStopwatchHMS,
+  getDayOfYear,
+  getDaysInYear,
+  getTodayString,
+  parseISODate,
+} from '../lib/dateUtils';
 import { sound } from '../lib/sound';
 import { SubjectModal } from './modals/SubjectModal';
 import { SpotifyPlayer } from './SpotifyPlayer';
@@ -14,19 +21,26 @@ import {
   Plus,
   BarChart2,
   Clock,
-  CheckCircle,
   Flame,
-  Award,
   Edit2,
   Zap,
-  Minimize2,
   X,
   Calendar,
-  Layers,
+  Star,
+  Check,
+  ShieldAlert,
 } from 'lucide-react';
 import { DynamicIcon } from './DynamicIcon';
 import { Subject } from '../types';
 import { SplitSessionManager } from './SplitSessionManager';
+
+const GENERAL_SUBJECT: Subject = {
+  id: 'sub_general',
+  name: 'Any / General',
+  code: 'OPEN',
+  color: '#10b981',
+  icon: 'Clock',
+};
 
 export const StudyTimerView: React.FC = () => {
   const {
@@ -41,11 +55,15 @@ export const StudyTimerView: React.FC = () => {
     setCustomMinutesInput,
     finishStudySessionEarly,
     toggleFocusMode,
-    isFocusMode,
     addStudySession,
     setSessionMode,
+    toggleStarSubject,
     applySplitPreset,
+    breakStreak,
+    maintainStreak,
   } = useApp();
+
+  const [confirmingBreak, setConfirmingBreak] = useState(false);
 
   const [customInput, setCustomInput] = useState<number>(studyTimer.customMinutesInput || 45);
 
@@ -62,14 +80,18 @@ export const StudyTimerView: React.FC = () => {
   const [isSubjectModalOpen, setIsSubjectModalOpen] = useState(false);
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
 
+  const allSelectableSubjects: Subject[] = [GENERAL_SUBJECT, ...state.subjects];
+
   const selectedSubject =
-    state.subjects.find((s) => s.id === studyTimer.selectedSubjectId) ||
-    state.subjects[0] || {
-      id: 'sub_math',
-      name: 'Mathematics',
-      color: '#6366f1',
-      icon: 'BookOpen',
-    };
+    studyTimer.selectedSubjectId === 'sub_general'
+      ? GENERAL_SUBJECT
+      : state.subjects.find((s) => s.id === studyTimer.selectedSubjectId) ||
+        state.subjects[0] ||
+        GENERAL_SUBJECT;
+
+  const starredSubjects = allSelectableSubjects.filter((s) =>
+    (studyTimer.starredSubjectIds || []).includes(s.id)
+  );
 
   // Set preset timer
   const handleSelectPreset = (mins: number) => {
@@ -101,8 +123,11 @@ export const StudyTimerView: React.FC = () => {
         )
       : 0;
 
-  // Study statistics calculations
   const today = getTodayString();
+  const currentYear = parseISODate(today).getFullYear();
+  const dayOfYear = getDayOfYear(today);
+  const daysInYear = getDaysInYear(currentYear);
+
   const todayMinutes = state.studySessions
     .filter((s) => s.date === today)
     .reduce((acc, s) => acc + s.durationMinutes, 0);
@@ -130,6 +155,13 @@ export const StudyTimerView: React.FC = () => {
     5,
     Math.round((studyTimer.initialDurationSeconds / (25 * 60)) * xpPer25)
   );
+  const stopwatchElapsedSeconds = studyTimer.stopwatchElapsedSeconds || 0;
+  const stopwatchFormatted = formatStopwatchHMS(stopwatchElapsedSeconds);
+  const stopwatchMinutesToSave = Math.max(1, Math.round(stopwatchElapsedSeconds / 60));
+  const stopwatchXp =
+    stopwatchElapsedSeconds >= 5
+      ? Math.max(5, Math.round((stopwatchMinutesToSave / 25) * xpPer25))
+      : 0;
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
@@ -187,24 +219,39 @@ export const StudyTimerView: React.FC = () => {
         {/* Left 7 cols: Timer Display & Controls OR Split Session Manager */}
         <div className="lg:col-span-7 space-y-6">
           {/* Mode Switcher Banner */}
-          <div className="flex items-center justify-between p-2 bg-zinc-900/90 border border-zinc-800 rounded-2xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 bg-zinc-900/90 border border-zinc-800 rounded-2xl">
             <div className="flex items-center gap-2 px-2">
               <span className="text-xs font-black uppercase tracking-wider text-zinc-400">Mode:</span>
               <span className="text-xs text-white font-bold">
-                {studyTimer.sessionMode === 'split' ? 'Multi-Block Marathon Split' : 'Single Subject Timer'}
+                {studyTimer.sessionMode === 'split'
+                  ? 'Multi-Block Marathon Split'
+                  : studyTimer.sessionMode === 'stopwatch'
+                  ? 'Open Stopwatch (Any Subject)'
+                  : 'Single Subject Timer'}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 onClick={() => setSessionMode('single')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   studyTimer.sessionMode === 'single'
                     ? 'bg-zinc-800 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                Single Focus
+                Countdown
+              </button>
+              <button
+                onClick={() => setSessionMode('stopwatch')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  studyTimer.sessionMode === 'stopwatch'
+                    ? 'bg-emerald-600 text-white shadow-md'
+                    : 'text-emerald-400 hover:text-white bg-emerald-950/40 border border-emerald-500/30'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Open Stopwatch</span>
               </button>
               <button
                 onClick={() => {
@@ -213,20 +260,248 @@ export const StudyTimerView: React.FC = () => {
                     applySplitPreset('tyler_6h');
                   }
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   studyTimer.sessionMode === 'split'
                     ? 'bg-indigo-600 text-white shadow-md'
                     : 'text-indigo-400 hover:text-white bg-indigo-950/40 border border-indigo-500/30'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Split Marathon (6h Split)</span>
+                <span>Split Marathon</span>
               </button>
             </div>
           </div>
 
           {studyTimer.sessionMode === 'split' ? (
             <SplitSessionManager />
+          ) : studyTimer.sessionMode === 'stopwatch' ? (
+            <div className="p-6 sm:p-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl flex flex-col items-center justify-center space-y-6 text-center shadow-xl relative overflow-hidden">
+              {/* Starred Quick-Start Timers Bar */}
+              <div className="w-full p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2 text-left">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    Starred Quick-Start Timers
+                  </span>
+                  <span className="text-[11px] text-zinc-500 font-mono">
+                    Click to select & start
+                  </span>
+                </div>
+
+                {starredSubjects.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    Click the star on any subject below to pin it for one-tap start.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {starredSubjects.map((sub) => {
+                      const isActiveStar = studyTimer.selectedSubjectId === sub.id && studyTimer.isActive;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => {
+                            sound.playClick();
+                            setStudySubjectId(sub.id);
+                            if (!studyTimer.isActive) {
+                              startStudyTimer();
+                            }
+                          }}
+                          className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                            isActiveStar
+                              ? 'bg-emerald-600 border-emerald-400 text-white'
+                              : studyTimer.selectedSubjectId === sub.id
+                              ? 'bg-zinc-800 border-amber-400/50 text-white'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                          }`}
+                        >
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: sub.color }}
+                          />
+                          <span>{sub.name}</span>
+                          {isActiveStar && (
+                            <span className="text-[10px] font-mono tabular-nums text-emerald-100">
+                              {stopwatchFormatted}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Subject Selector with Star Toggle */}
+              <div className="w-full space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 text-left">
+                  Choose Any Subject or Activity (Click ★ to Star)
+                </p>
+                <div className="w-full flex items-center justify-center gap-2 flex-wrap">
+                  {allSelectableSubjects.map((sub) => {
+                    const isSelected = sub.id === selectedSubject.id;
+                    const isStarred = (studyTimer.starredSubjectIds || []).includes(sub.id);
+                    return (
+                      <div
+                        key={sub.id}
+                        className={`flex items-center rounded-xl border transition-all ${
+                          isSelected
+                            ? 'text-white shadow-md'
+                            : 'bg-zinc-950/80 text-zinc-400 hover:text-white border-zinc-800'
+                        }`}
+                        style={{
+                          backgroundColor: isSelected ? sub.color : undefined,
+                          borderColor: isSelected ? sub.color : undefined,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playClick();
+                            setStudySubjectId(sub.id);
+                          }}
+                          className="flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-bold cursor-pointer"
+                        >
+                          <DynamicIcon
+                            name={sub.icon || 'BookOpen'}
+                            className="w-3.5 h-3.5"
+                          />
+                          <span>{sub.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleStarSubject(sub.id);
+                          }}
+                          title={isStarred ? `Unstar ${sub.name}` : `Star ${sub.name} for quick start`}
+                          className={`pr-2.5 pl-1 py-1.5 transition-colors cursor-pointer ${
+                            isStarred
+                              ? 'text-amber-300 hover:text-amber-200'
+                              : isSelected
+                              ? 'text-white/70 hover:text-amber-300'
+                              : 'text-zinc-500 hover:text-amber-400'
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Count-Up Stopwatch Clock */}
+              <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="44"
+                    className="stroke-zinc-800"
+                    strokeWidth="5"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="44"
+                    stroke={selectedSubject?.color || '#10b981'}
+                    strokeWidth="5"
+                    strokeDasharray={276.46}
+                    strokeDashoffset={
+                      studyTimer.isActive
+                        ? 276.46 - (276.46 * ((stopwatchElapsedSeconds % 60) / 60))
+                        : stopwatchElapsedSeconds > 0
+                        ? 0
+                        : 276.46
+                    }
+                    strokeLinecap="round"
+                    fill="transparent"
+                    className="transition-all duration-300"
+                  />
+                </svg>
+
+                <div className="absolute flex flex-col items-center justify-center space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400 font-mono">
+                    {studyTimer.isActive ? 'Tracking Elapsed' : stopwatchElapsedSeconds > 0 ? 'Paused' : 'Open Stopwatch'}
+                  </span>
+                  <span className="text-4xl sm:text-5xl font-black text-white font-mono tabular-nums tracking-tight">
+                    {stopwatchFormatted}
+                  </span>
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-300 font-mono">
+                    {selectedSubject?.name || 'Any / General'}
+                  </span>
+                  <span className="text-[11px] font-bold text-amber-400 font-mono tabular-nums">
+                    {stopwatchElapsedSeconds >= 5
+                      ? `+${stopwatchXp} XP (${stopwatchMinutesToSave}m)`
+                      : 'Counts up as you study'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Activity / Notes Input */}
+              <input
+                type="text"
+                value={studyTimer.sessionNotes}
+                onChange={(e) => setStudySessionNotes(e.target.value)}
+                placeholder="What are you working on? e.g. Past paper practice, reading, coding..."
+                className="w-full max-w-md px-4 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-white placeholder-zinc-500 text-xs focus:outline-hidden focus:border-emerald-500 text-center"
+              />
+
+              {/* Stopwatch Control Buttons */}
+              <div className="flex items-center justify-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={resetStudyTimer}
+                  className="p-3 text-zinc-400 hover:text-white rounded-2xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 transition-colors cursor-pointer"
+                  title="Reset Stopwatch"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (studyTimer.isActive) {
+                      pauseStudyTimer();
+                    } else {
+                      startStudyTimer();
+                    }
+                  }}
+                  className={`px-8 py-3.5 rounded-2xl font-black text-sm flex items-center gap-2 shadow-xl transition-all hover:scale-105 active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                    studyTimer.isActive
+                      ? 'bg-amber-500 text-zinc-950 shadow-amber-500/30'
+                      : 'bg-emerald-600 text-white shadow-emerald-600/30 hover:bg-emerald-500'
+                  }`}
+                >
+                  {studyTimer.isActive ? (
+                    <>
+                      <Pause className="w-5 h-5 fill-current" />
+                      <span>PAUSE TIMER</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-5 h-5 fill-current" />
+                      <span>{stopwatchElapsedSeconds > 0 ? 'RESUME TIMER' : 'START TIMER'}</span>
+                    </>
+                  )}
+                </button>
+
+                {stopwatchElapsedSeconds >= 5 && (
+                  <button
+                    type="button"
+                    onClick={finishStudySessionEarly}
+                    className="px-4 py-3.5 text-xs font-bold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded-2xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    title="Save elapsed study time and earn XP"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Finish & Save ({stopwatchMinutesToSave}m)</span>
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="p-6 sm:p-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl flex flex-col items-center justify-center space-y-6 text-center shadow-xl relative overflow-hidden">
               {/* Quick Split Teaser Banner */}
@@ -246,33 +521,56 @@ export const StudyTimerView: React.FC = () => {
                 </span>
               </div>
 
-              {/* Subject Selector Pills */}
+              {/* Subject Selector with Star Toggle */}
               <div className="w-full flex items-center justify-center gap-2 flex-wrap">
-                {state.subjects.map((sub) => {
-                  const isSelected = sub.id === studyTimer.selectedSubjectId;
+                {allSelectableSubjects.map((sub) => {
+                  const isSelected = sub.id === selectedSubject.id;
+                  const isStarred = (studyTimer.starredSubjectIds || []).includes(sub.id);
                   return (
-                    <button
+                    <div
                       key={sub.id}
-                      onClick={() => {
-                        sound.playClick();
-                        setStudySubjectId(sub.id);
-                      }}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                      className={`flex items-center rounded-xl border transition-all ${
                         isSelected
                           ? 'text-white shadow-md scale-105'
-                          : 'bg-zinc-950/80 text-zinc-400 hover:text-white border border-zinc-800'
+                          : 'bg-zinc-950/80 text-zinc-400 hover:text-white border-zinc-800'
                       }`}
                       style={{
                         backgroundColor: isSelected ? sub.color : undefined,
                         borderColor: isSelected ? sub.color : undefined,
                       }}
                     >
-                      <DynamicIcon
-                        name={sub.icon || 'BookOpen'}
-                        className="w-3.5 h-3.5"
-                      />
-                      <span>{sub.name}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playClick();
+                          setStudySubjectId(sub.id);
+                        }}
+                        className="flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-bold cursor-pointer"
+                      >
+                        <DynamicIcon
+                          name={sub.icon || 'BookOpen'}
+                          className="w-3.5 h-3.5"
+                        />
+                        <span>{sub.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleStarSubject(sub.id);
+                        }}
+                        title={isStarred ? `Unstar ${sub.name}` : `Star ${sub.name}`}
+                        className={`pr-2.5 pl-1 py-1.5 transition-colors cursor-pointer ${
+                          isStarred
+                            ? 'text-amber-300'
+                            : isSelected
+                            ? 'text-white/70 hover:text-amber-300'
+                            : 'text-zinc-500 hover:text-amber-400'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${isStarred ? 'fill-current' : ''}`} />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -431,10 +729,10 @@ export const StudyTimerView: React.FC = () => {
               <span className="text-xs font-bold text-zinc-400 uppercase">
                 Today
               </span>
-              <p className="text-2xl font-black text-white font-mono mt-1">
+              <p className="text-2xl font-black text-white font-mono tabular-nums mt-1">
                 {formatMinutes(todayMinutes)}
               </p>
-              <span className="text-[10px] text-indigo-400 font-semibold font-mono">
+              <span className="text-[10px] text-indigo-400 font-semibold font-mono tabular-nums">
                 Goal: {formatMinutes(state.settings.studyGoals.dailyTargetMinutes)}
               </span>
             </div>
@@ -443,12 +741,76 @@ export const StudyTimerView: React.FC = () => {
               <span className="text-xs font-bold text-zinc-400 uppercase">
                 This Week
               </span>
-              <p className="text-2xl font-black text-white font-mono mt-1">
+              <p className="text-2xl font-black text-white font-mono tabular-nums mt-1">
                 {formatMinutes(weeklyMinutes)}
               </p>
-              <span className="text-[10px] text-zinc-500 font-mono">
+              <span className="text-[10px] text-zinc-500 font-mono tabular-nums">
                 Total: {formatMinutes(totalAllTimeMinutes)}
               </span>
+            </div>
+          </div>
+
+          {/* Compact Year Streak & Break Control */}
+          <div className="p-4 bg-zinc-900/90 border border-zinc-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <Flame className={`w-4 h-4 ${state.streakCount > 0 ? 'text-orange-500' : 'text-rose-400'}`} />
+                <span className="text-xs font-extrabold text-white uppercase tracking-wider font-mono tabular-nums">
+                  {state.streakCount} Day Streak
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-400 font-mono tabular-nums mt-0.5">
+                Day {dayOfYear} of {daysInYear} · Best: {Math.max(state.streakCount, state.bestStreak || 0)}d
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {state.lastActiveDate !== today && (
+                <button
+                  type="button"
+                  onClick={() => maintainStreak(state.streakCount === 0 ? 'Fresh Start Day 1' : 'Study Lock-In')}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {state.streakCount === 0 ? 'Start Day 1' : 'Lock In Today'}
+                </button>
+              )}
+
+              {state.streakCount > 0 ? (
+                confirmingBreak ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        breakStreak('Streak broken manually');
+                        setConfirmingBreak(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Confirm Break
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingBreak(false)}
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingBreak(true)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-zinc-950 hover:bg-rose-950/60 text-rose-400 border border-zinc-800 hover:border-rose-500/40 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>Break Streak</span>
+                  </button>
+                )
+              ) : (
+                <span className="text-[11px] font-mono text-rose-400 font-bold">
+                  Streak Broken
+                </span>
+              )}
             </div>
           </div>
 
@@ -462,7 +824,7 @@ export const StudyTimerView: React.FC = () => {
             </div>
 
             <div className="space-y-3">
-              {state.subjects.map((sub) => {
+              {[...state.subjects, ...(subjectTimeMap['sub_general'] ? [GENERAL_SUBJECT] : [])].map((sub) => {
                 const subMins = subjectTimeMap[sub.id] || 0;
                 const percent =
                   totalAllTimeMinutes > 0
@@ -488,15 +850,17 @@ export const StudyTimerView: React.FC = () => {
                         <span className="text-[10px] text-zinc-500">
                           ({percent}%)
                         </span>
-                        <button
-                          onClick={() => {
-                            setEditingSubject(sub);
-                            setIsSubjectModalOpen(true);
-                          }}
-                          className="p-1 text-zinc-600 hover:text-white transition-colors"
-                        >
-                          <Edit2 className="w-3 h-3" />
-                        </button>
+                        {sub.id !== 'sub_general' && (
+                          <button
+                            onClick={() => {
+                              setEditingSubject(sub);
+                              setIsSubjectModalOpen(true);
+                            }}
+                            className="p-1 text-zinc-600 hover:text-white transition-colors"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div className="w-full h-1.5 bg-zinc-950 rounded-full overflow-hidden">
@@ -526,7 +890,10 @@ export const StudyTimerView: React.FC = () => {
 
             <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
               {state.studySessions.slice(0, 5).map((sess) => {
-                const sub = state.subjects.find((s) => s.id === sess.subjectId);
+                const sub =
+                  sess.subjectId === 'sub_general'
+                    ? GENERAL_SUBJECT
+                    : state.subjects.find((s) => s.id === sess.subjectId);
                 const isManual = sess.method === 'manual' || !!sess.loggedWithoutTimer;
                 return (
                   <div
@@ -541,7 +908,7 @@ export const StudyTimerView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <p className="text-xs font-bold text-white truncate">
-                            {sub?.name || 'Subject'}
+                            {sub?.name || 'Any / General'}
                           </p>
                           {isManual ? (
                             <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60 shrink-0">

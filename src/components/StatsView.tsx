@@ -38,6 +38,7 @@ import {
   Sparkles,
   Percent,
 } from 'lucide-react';
+import { WeeklyStudyAnalytics } from './WeeklyStudyAnalytics';
 
 export const StatsView: React.FC = () => {
   const { state, addStudySession, deleteStudySession } = useApp();
@@ -413,6 +414,9 @@ export const StatsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* D3.js Weekly Study Analytics Report (Last 7 Days) */}
+      <WeeklyStudyAnalytics onOpenLogStudy={() => setIsManualModalOpen(true)} />
 
       {/* CHART 1: 30-Day Study Time Trends (Stacked Area Chart showing Timer vs Non-Timer) */}
       <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-3xl space-y-4 shadow-xl">

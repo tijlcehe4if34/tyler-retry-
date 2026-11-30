@@ -45,6 +45,8 @@ export const SettingsView: React.FC = () => {
     notificationPermission,
     requestNotificationPermission,
     testEventNotification,
+    examStudyAnalysis,
+    triggerExamStudyReminderNow,
     testJarvisVoice,
     getAvailableVoices,
     setJarvisVoice,
@@ -638,7 +640,61 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="flex items-center justify-between p-3 bg-zinc-950 border border-rose-500/30 rounded-xl">
+              <div>
+                <p className="text-xs font-bold text-white">Exam Priority Study Alerts</p>
+                <p className="text-[10px] text-zinc-400">
+                  {examStudyAnalysis.nextExam
+                    ? `${examStudyAnalysis.nextExam.shortLabel} (${examStudyAnalysis.nextExam.daysUntil}d) • #1: ${examStudyAnalysis.topPrioritySubject?.subject.name || 'Ready'}`
+                    : 'Alerts for subjects with highest study time gaps'}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={state.settings.notifications?.examStudyRemindersEnabled !== false}
+                onChange={(e) =>
+                  updateSettings({
+                    notifications: {
+                      ...state.settings.notifications,
+                      examStudyRemindersEnabled: e.target.checked,
+                    },
+                  })
+                }
+                className="rounded bg-zinc-800 border-zinc-700 text-rose-500 focus:ring-0 w-4 h-4 cursor-pointer"
+              />
+            </div>
+
+            <div className="flex items-center justify-between p-3 bg-zinc-950 border border-zinc-800 rounded-xl">
+              <div>
+                <p className="text-xs font-bold text-white">Daily Study Reminder Time</p>
+                <p className="text-[10px] text-zinc-500">Auto-prompts study for top-gap subject</p>
+              </div>
+              <input
+                type="time"
+                value={state.settings.notifications?.examStudyReminderTime || '16:00'}
+                onChange={(e) =>
+                  updateSettings({
+                    notifications: {
+                      ...state.settings.notifications,
+                      examStudyReminderTime: e.target.value,
+                    },
+                  })
+                }
+                className="px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs font-mono text-white focus:outline-none focus:border-rose-500"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={triggerExamStudyReminderNow}
+              className="py-2.5 px-4 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md hover:scale-[1.01]"
+            >
+              <Bell className="w-3.5 h-3.5 text-rose-300" />
+              Trigger Exam Priority Study Reminder Now
+            </button>
             <button
               type="button"
               onClick={testEventNotification}

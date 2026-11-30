@@ -14,6 +14,7 @@ import { AchievementsView } from './components/AchievementsView';
 import { SettingsView } from './components/SettingsView';
 import { AiStudyLabView } from './components/AiStudyLabView';
 import { SubjectsView } from './components/SubjectsView';
+import { JournalView } from './components/JournalView';
 import { JarvisAssistant } from './components/JarvisAssistant';
 import { GamifiedNotificationContainer } from './components/GamifiedNotificationContainer';
 import { LevelUpCelebrationModal } from './components/LevelUpCelebrationModal';
@@ -36,6 +37,9 @@ const MainAppContent: React.FC = () => {
     isAuthModalOpen,
     setIsAuthModalOpen,
     signInWithEmailPassword,
+    signUpWithEmailPassword,
+    signInWithGoogle,
+    startStudyForSubject,
   } = useApp();
 
   // Listen to JARVIS voice navigation commands (e.g. "Jarvis, take me to calendar")
@@ -50,6 +54,14 @@ const MainAppContent: React.FC = () => {
     dismissNotification(notif.id);
     if (notif.badgeText === 'FIREBASE' || notif.title.includes('Domain Authorization') || notif.title.includes('Auth')) {
       setIsAuthModalOpen(true);
+      return;
+    }
+    if (notif.type === 'exam_study_reminder') {
+      if (notif.subjectId) {
+        startStudyForSubject(notif.subjectId, 35, false);
+      } else {
+        setActiveTab('study');
+      }
       return;
     }
     if (notif.type === 'achievement_unlock') {
@@ -88,6 +100,7 @@ const MainAppContent: React.FC = () => {
           {activeTab === 'dashboard' && <DashboardView setActiveTab={setActiveTab} />}
           {activeTab === 'calendar' && <CalendarView />}
           {activeTab === 'tasks' && <TasksView />}
+          {activeTab === 'journal' && <JournalView />}
           {activeTab === 'study' && <StudyTimerView />}
           {activeTab === 'ai_study' && <AiStudyLabView />}
           {activeTab === 'subjects' && <SubjectsView />}
@@ -133,11 +146,13 @@ const MainAppContent: React.FC = () => {
         onViewRewards={() => setActiveTab('rewards')}
       />
 
-      {/* Email & Password Authentication Modal */}
+      {/* Email & Google Authentication Modal */}
       <EmailAuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         signInWithEmailPassword={signInWithEmailPassword}
+        signUpWithEmailPassword={signUpWithEmailPassword}
+        signInWithGoogle={signInWithGoogle}
       />
     </div>
   );
