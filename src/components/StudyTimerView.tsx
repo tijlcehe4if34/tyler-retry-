@@ -100,7 +100,7 @@ export const StudyTimerView: React.FC = () => {
   };
 
   const handleApplyCustom = () => {
-    const mins = Math.max(1, Math.min(240, Number(customInput) || 25));
+    const mins = Math.max(1, Math.min(1440, Number(customInput) || 25));
     sound.playClick();
     setCustomMinutesInput(mins);
     setStudyTimerDuration(mins, true);
@@ -642,11 +642,11 @@ export const StudyTimerView: React.FC = () => {
                 <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-xl border border-zinc-800">
                   <input
                     type="number"
-                    min="5"
-                    max="180"
+                    min="1"
+                    max="1440"
                     value={customInput}
                     onChange={(e) => setCustomInput(parseInt(e.target.value) || 25)}
-                    className="w-12 px-2 py-1 bg-zinc-900 rounded-lg text-xs font-mono text-center text-white focus:outline-hidden"
+                    className="w-14 px-2 py-1 bg-zinc-900 rounded-lg text-xs font-mono text-center text-white focus:outline-hidden"
                   />
                   <button
                     onClick={handleApplyCustom}

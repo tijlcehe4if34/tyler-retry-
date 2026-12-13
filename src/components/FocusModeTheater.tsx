@@ -47,6 +47,7 @@ export const FocusModeTheater: React.FC = () => {
     setStudyTimerDuration,
     setStudySubjectId,
     setStudySessionNotes,
+    setCustomMinutesInput,
     finishStudySessionEarly,
     skipToNextBlock,
     setCurrentBlockIndex,
@@ -60,6 +61,51 @@ export const FocusModeTheater: React.FC = () => {
   const [ambientVolume, setAmbientVolume] = useState<number>(0.2);
   const [isAmbientMenuOpen, setIsAmbientMenuOpen] = useState(false);
   const [isSpotifyDockOpen, setIsSpotifyDockOpen] = useState(false);
+  const [customTimeInput, setCustomTimeInput] = useState<string>(
+    String(studyTimer.customMinutesInput || 45)
+  );
+
+  useEffect(() => {
+    if (studyTimer.customMinutesInput) {
+      setCustomTimeInput(String(studyTimer.customMinutesInput));
+    }
+  }, [studyTimer.customMinutesInput]);
+
+  const parseCustomMinutes = (raw: string): number | null => {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return null;
+    // Support "1:30" (hours:minutes)
+    const colonMatch = trimmed.match(/^(\d{1,2}):(\d{1,2})$/);
+    if (colonMatch) {
+      const h = parseInt(colonMatch[1], 10);
+      const m = parseInt(colonMatch[2], 10);
+      const total = h * 60 + m;
+      return total >= 1 ? Math.min(1440, total) : null;
+    }
+    // Support "1h 30m", "2h", "45m"
+    const hmMatch = trimmed.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m?)?$/);
+    if (hmMatch && (hmMatch[1] || hmMatch[2])) {
+      if (trimmed.includes('h')) {
+        const h = parseInt(hmMatch[1] || '0', 10);
+        const m = parseInt(hmMatch[2] || '0', 10);
+        const total = h * 60 + m;
+        return total >= 1 ? Math.min(1440, total) : null;
+      }
+    }
+    const numeric = parseInt(trimmed, 10);
+    if (isNaN(numeric) || numeric < 1) return null;
+    return Math.min(1440, numeric);
+  };
+
+  const handleApplyCustomTime = (e: React.FormEvent) => {
+    e.preventDefault();
+    const mins = parseCustomMinutes(customTimeInput);
+    if (!mins) return;
+    sound.playClick();
+    setCustomMinutesInput(mins);
+    setStudyTimerDuration(mins, true);
+    setCustomTimeInput(String(mins));
+  };
 
   const allSelectableSubjects: Subject[] = [GENERAL_SUBJECT, ...state.subjects];
 
@@ -582,9 +628,9 @@ export const FocusModeTheater: React.FC = () => {
                     key={mins}
                     onClick={() => {
                       sound.playClick();
-                      setStudyTimerDuration(mins);
+                      setStudyTimerDuration(mins, false);
                     }}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold font-mono transition-all ${
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold font-mono transition-all cursor-pointer ${
                       isCurrentPreset
                         ? 'bg-zinc-100 text-zinc-950 shadow-md font-extrabold'
                         : 'bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80'
@@ -594,6 +640,37 @@ export const FocusModeTheater: React.FC = () => {
                   </button>
                 );
               })}
+
+              {/* Custom Time Input */}
+              <form
+                onSubmit={handleApplyCustomTime}
+                className={`flex items-center gap-1 p-1 rounded-xl border transition-all ${
+                  studyTimer.isCustomMode
+                    ? 'bg-zinc-900 border-indigo-400 shadow-md'
+                    : 'bg-zinc-900/80 border-zinc-800/80'
+                }`}
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Custom focus minutes"
+                  value={customTimeInput}
+                  onChange={(e) => setCustomTimeInput(e.target.value)}
+                  placeholder="min"
+                  title="Enter minutes (e.g. 35) or hours:minutes (e.g. 1:30)"
+                  className="w-16 px-2 py-1 rounded-lg bg-zinc-950 text-xs font-mono font-bold text-center text-white placeholder-zinc-500 focus:outline-hidden"
+                />
+                <button
+                  type="submit"
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    studyTimer.isCustomMode
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+                  }`}
+                >
+                  {studyTimer.isCustomMode ? `Set (${studyTimer.presetMinutes}m)` : 'Custom'}
+                </button>
+              </form>
 
               <button
                 onClick={() => setSessionMode('stopwatch')}
